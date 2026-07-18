@@ -15,34 +15,34 @@ all-features = true
 
 [dependencies]
 base64 = "0.22.1"
-bytes = "1"
-reqwest = { version = "0.12.4", features = ["blocking", "stream"], default-features = false}
+bytes = "1.12.1"
+reqwest = { version = "0.13.4", features = ["blocking", "stream"], default-features = false }
 adler32 = "1.2.0"
-serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
-http = "1.1.0"
-tokio-tungstenite = { version = "0.26.0", features = ["url"] }
-tungstenite = "0.26.0"
-tokio = "1.40.0"
-futures-util = { version = "0.3", default-features = false, features = ["sink"] }
-async-trait = "0.1.83"
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.150"
+http = "1.4.2"
+tokio-tungstenite = { version = "0.30.0", features = ["url"] }
+tungstenite = "0.30.0"
+tokio = "1.52.3"
+futures-util = { version = "0.3.32", default-features = false, features = ["sink"] }
+async-trait = "0.1.89"
 async-stream = "0.3.6"
-thiserror = "1.0"
-native-tls = { version = "^0.2", optional = true }
-rustls = { version = "^0.23", default-features = false, optional = true }
-rustls-pemfile = { version = "2", optional = true }
-url = "2.5.4"
+thiserror = "2.0.18"
+native-tls = { version = "0.2.18", optional = true }
+rustls = { version = "0.23.42", default-features = false, optional = true }
+rustls-pemfile = { version = "2.2.0", optional = true }
+url = "2.5.8"
 
 [dev-dependencies]
-criterion = { version = "0.5.1", features = ["async_tokio"] }
-lazy_static = "1.4.0"
-rustls-pemfile = "2"
-webpki = "0.22"
+criterion = { version = "0.8.2", features = ["async_tokio"] }
+lazy_static = "1.5.0"
+rustls-pemfile = "2.2.0"
+webpki = "0.22.4"
 
 [dev-dependencies.tokio]
-version = "1.40.0"
+version = "1.52.3"
 # we need the `#[tokio::test]` macro
-features = ["macros"]
+features = ["macros", "rt-multi-thread"]
 
 [[bench]]
 name = "engineio"
@@ -64,7 +64,7 @@ rustls-tls-native-roots = ["tokio-tungstenite/rustls-tls-native-roots", "_rustls
 rustls-tls-webpki-roots = ["tokio-tungstenite/rustls-tls-webpki-roots", "_rustls-tls"]
 # These features are for internal use only
 _native-tls = ["dep:native-tls", "reqwest/native-tls"]
-_rustls-tls = ["dep:rustls", "reqwest/rustls-tls"]
+_rustls-tls = ["dep:rustls", "reqwest/rustls"]
 
 # This is an internal feature to allow us to build using cargo-all-features and guaranteing that we always have one TLS implementation
 # Do not use this feature directly

@@ -1,9 +1,15 @@
-use std::{ops::DerefMut, pin::Pin, sync::Arc};
+use std::{
+    ops::DerefMut,
+    pin::Pin,
+    sync::{
+        atomic::{AtomicI32, Ordering},
+        Arc,
+    },
+};
 
 use backoff::{backoff::Backoff, ExponentialBackoffBuilder};
 use futures_util::{future::BoxFuture, stream, Stream, StreamExt};
 use log::{error, trace};
-use rand::{thread_rng, Rng};
 use rust_engineio::header::{HeaderMap, HeaderValue};
 use serde_json::Value;
 use tokio::{
@@ -83,6 +89,7 @@ pub struct Client {
     /// The inner socket client to delegate the methods to.
     socket: Arc<RwLock<InnerSocket>>,
     outstanding_acks: Arc<RwLock<Vec<Ack>>>,
+    next_ack_id: Arc<AtomicI32>,
     // namespace, for multiplexing messages
     nsp: String,
     // Data send in the opening packet (commonly used as for auth)
@@ -101,6 +108,7 @@ impl Client {
             socket: Arc::new(RwLock::new(socket)),
             nsp: builder.namespace.to_owned(),
             outstanding_acks: Arc::new(RwLock::new(Vec::new())),
+            next_ack_id: Arc::new(AtomicI32::new(0)),
             auth: builder.auth.clone(),
             builder: Arc::new(RwLock::new(builder)),
             disconnect_reason: Arc::new(RwLock::new(DisconnectReason::default())),
@@ -393,7 +401,7 @@ impl Client {
         E: Into<Event>,
         D: Into<Payload>,
     {
-        let id = thread_rng().gen_range(0..999);
+        let id = allocate_ack_id(&self.next_ack_id);
         let socket_packet =
             Packet::new_from_payload(data.into(), event.into(), &self.nsp, Some(id))?;
 
@@ -434,37 +442,29 @@ impl Client {
     /// Handles the incoming acks and classifies what callbacks to call and how.
     #[inline]
     async fn handle_ack(&self, socket_packet: &Packet) -> Result<()> {
-        let mut to_be_removed = Vec::new();
-        if let Some(id) = socket_packet.id {
-            for (index, ack) in self.outstanding_acks.write().await.iter_mut().enumerate() {
-                if ack.id == id {
-                    to_be_removed.push(index);
+        let Some(id) = socket_packet.id else {
+            return Ok(());
+        };
+        let ack = {
+            let mut outstanding_acks = self.outstanding_acks.write().await;
+            take_ack(&mut outstanding_acks, id)
+        };
+        let Some(mut ack) = ack else {
+            return Ok(());
+        };
 
-                    if ack.time_started.elapsed() < ack.timeout {
-                        if let Some(ref payload) = socket_packet.data {
-                            ack.callback.deref_mut()(
-                                Payload::from(payload.to_owned()),
-                                self.clone(),
-                            )
-                            .await;
-                        }
-                        if let Some(ref attachments) = socket_packet.attachments {
-                            if let Some(payload) = attachments.get(0) {
-                                ack.callback.deref_mut()(
-                                    Payload::Binary(payload.to_owned()),
-                                    self.clone(),
-                                )
-                                .await;
-                            }
-                        }
-                    } else {
-                        trace!("Received an Ack that is now timed out (elapsed time was longer than specified duration)");
-                    }
+        if ack_is_live(&ack) {
+            if let Some(ref payload) = socket_packet.data {
+                ack.callback.deref_mut()(Payload::from(payload.to_owned()), self.clone()).await;
+            }
+            if let Some(ref attachments) = socket_packet.attachments {
+                if let Some(payload) = attachments.first() {
+                    ack.callback.deref_mut()(Payload::Binary(payload.to_owned()), self.clone())
+                        .await;
                 }
             }
-            for index in to_be_removed {
-                self.outstanding_acks.write().await.remove(index);
-            }
+        } else {
+            trace!("Received an Ack that is now timed out (elapsed time was longer than specified duration)");
         }
         Ok(())
     }
@@ -597,12 +597,31 @@ impl Client {
     }
 }
 
+fn allocate_ack_id(next_ack_id: &AtomicI32) -> i32 {
+    next_ack_id
+        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
+            Some(if current == i32::MAX { 0 } else { current + 1 })
+        })
+        .unwrap_or(0)
+}
+
+fn take_ack(outstanding_acks: &mut Vec<Ack>, id: i32) -> Option<Ack> {
+    outstanding_acks
+        .iter()
+        .position(|ack| ack.id == id)
+        .map(|index| outstanding_acks.remove(index))
+}
+
+fn ack_is_live(ack: &Ack) -> bool {
+    ack.time_started.elapsed() < ack.timeout
+}
+
 #[cfg(test)]
 mod test {
 
     use std::{
         sync::{
-            atomic::{AtomicUsize, Ordering},
+            atomic::{AtomicI32, AtomicUsize, Ordering},
             Arc,
         },
         time::Duration,
@@ -619,7 +638,12 @@ mod test {
 
     use crate::{
         asynchronous::{
-            client::{builder::ClientBuilder, client::Client},
+            client::{
+                ack::Ack,
+                builder::ClientBuilder,
+                callback::{Callback, DynAsyncCallback},
+                client::Client,
+            },
             ReconnectSettings,
         },
         error::Result,
@@ -628,6 +652,59 @@ mod test {
     };
 
     use rust_engineio::test::tls_connector;
+
+    use super::{ack_is_live, allocate_ack_id, take_ack};
+
+    fn test_ack(id: i32, timeout: Duration, elapsed: Duration) -> Ack {
+        Ack {
+            id,
+            timeout,
+            time_started: tokio::time::Instant::now() - elapsed,
+            callback: Callback::<DynAsyncCallback>::new(|_, _| async {}.boxed()),
+        }
+    }
+
+    #[tokio::test]
+    async fn ack_ids_are_unique_across_concurrent_allocations() {
+        const ACK_COUNT: usize = 2_048;
+        let next_ack_id = Arc::new(AtomicI32::new(0));
+        let mut tasks = Vec::with_capacity(ACK_COUNT);
+        for _ in 0..ACK_COUNT {
+            let next_ack_id = next_ack_id.clone();
+            tasks.push(tokio::spawn(async move { allocate_ack_id(&next_ack_id) }));
+        }
+
+        let mut ids = std::collections::HashSet::with_capacity(ACK_COUNT);
+        for task in tasks {
+            assert!(ids.insert(task.await.unwrap()));
+        }
+        assert_eq!(ids.len(), ACK_COUNT);
+    }
+
+    #[test]
+    fn taking_ack_removes_only_the_first_matching_entry() {
+        let mut outstanding_acks = vec![
+            test_ack(1, Duration::from_secs(1), Duration::ZERO),
+            test_ack(2, Duration::from_secs(1), Duration::ZERO),
+            test_ack(2, Duration::from_secs(1), Duration::ZERO),
+            test_ack(3, Duration::from_secs(1), Duration::ZERO),
+        ];
+
+        assert_eq!(take_ack(&mut outstanding_acks, 2).unwrap().id, 2);
+        assert_eq!(
+            outstanding_acks
+                .iter()
+                .map(|ack| ack.id)
+                .collect::<Vec<_>>(),
+            vec![1, 2, 3]
+        );
+    }
+
+    #[test]
+    fn timed_out_ack_is_not_dispatched() {
+        let ack = test_ack(1, Duration::from_millis(10), Duration::from_millis(20));
+        assert!(!ack_is_live(&ack));
+    }
 
     #[tokio::test]
     async fn socket_io_integration() -> Result<()> {
