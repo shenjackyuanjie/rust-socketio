@@ -1,6 +1,6 @@
 use rcgen::{
-    BasicConstraints, CertificateParams, DistinguishedName, DnType, ExtendedKeyUsagePurpose, IsCa,
-    KeyPair, KeyUsagePurpose,
+    BasicConstraints, CertificateParams, CertifiedIssuer, DistinguishedName, DnType,
+    ExtendedKeyUsagePurpose, IsCa, KeyPair, KeyUsagePurpose,
 };
 
 // Copied from https://github.com/rustls/tokio-rustls/commit/6f7373dad47df0b071c8f0f1a03376bed08331e7/tests/certs/main.rs
@@ -9,15 +9,18 @@ fn main() {
     let ip = std::env::var("IP").expect("IP not set");
     let ca_name = std::env::var("CA_NAME").unwrap_or_else(|_| "rust-socketio-dev".to_string());
 
-    let root_key = KeyPair::generate().unwrap();
-    let root_ca = issuer_params(&ca_name).self_signed(&root_key).unwrap();
+    let root_ca =
+        CertifiedIssuer::self_signed(issuer_params(&ca_name), KeyPair::generate().unwrap())
+            .unwrap();
 
     std::fs::write("cert/ca.crt", root_ca.pem().as_bytes()).unwrap();
 
-    let intermediate_key = KeyPair::generate().unwrap();
-    let intermediate_ca = issuer_params("Socketio Root - Rung 2")
-        .signed_by(&intermediate_key, &root_ca, &root_key)
-        .unwrap();
+    let intermediate_ca = CertifiedIssuer::signed_by(
+        issuer_params("Socketio Root - Rung 2"),
+        KeyPair::generate().unwrap(),
+        &root_ca,
+    )
+    .unwrap();
 
     let end_entity_key = KeyPair::generate().unwrap();
     let mut end_entity_params =
@@ -28,7 +31,7 @@ fn main() {
         ExtendedKeyUsagePurpose::ClientAuth,
     ];
     let end_entity = end_entity_params
-        .signed_by(&end_entity_key, &intermediate_ca, &intermediate_key)
+        .signed_by(&end_entity_key, &intermediate_ca)
         .unwrap();
 
     std::fs::write(
