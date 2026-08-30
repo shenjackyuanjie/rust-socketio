@@ -6,4 +6,4 @@ edition = "2024"
 [workspace]
 
 [dependencies]
-rcgen = "0.14.8"
+rcgen = "0.14.10"
