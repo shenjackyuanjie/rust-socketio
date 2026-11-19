@@ -16,20 +16,20 @@ all-features = true
 [dependencies]
 rust_engineio = { version = "0.6.0", path = "../engineio", default-features = false }
 base64 = "0.23.1"
-bytes = "1.12.1"
+bytes = "1.12.2"
 backoff = "0.4"
-rand = "0.10.2"
+rand = "0.10.4"
 adler32 = "1.2.0"
-serde_json = "1.0.151"
-thiserror = "2.0.20"
+serde_json = "1.0.154"
+thiserror = "2.0.21"
 url = "2.5.8"
-tokio = { version = "1.53.1", optional = true }
+tokio = { version = "1.54.1", optional = true }
 futures-util = { version = "0.3.34", default-features = false, features = ["sink"], optional = true }
 async-stream = { version = "0.3.6", optional = true }
-log = "0.4.34"
+log = "0.4.35"
 serde = "1.0.229"
 native-tls = { version = "0.2.18", optional = true }
-rustls = { version = "0.23.43", default-features = false, optional = true }
+rustls = { version = "0.23.46", default-features = false, optional = true }
 
 [dev-dependencies]
 serial_test = "4.0.1"
@@ -37,7 +37,7 @@ rustls-pemfile = "2.2.0"
 rust_engineio = { version = "0.6.0", path = "../engineio", default-features = false, features = ["_test"] }
 
 [dev-dependencies.tokio]
-version = "1.53.1"
+version = "1.54.1"
 # we need the `#[tokio::test]` macro
 features = ["macros", "rt-multi-thread"]
 
