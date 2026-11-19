@@ -36,7 +36,7 @@ The format is based on [Keep a Changelog], and this project adheres to
 
 ## _[Unreleased]_
 
-_nothing new to show for… yet!_>
+- Update compatible Rust dependencies for Engine.IO and Socket.IO, including `reqwest`, `tokio`, `rustls`, and `serde_json`.
 
 ## <a name="060">[0.6.0] - _Multi-payload fix and http 1.0_ </a>
 
