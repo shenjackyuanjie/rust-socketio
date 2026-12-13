@@ -15,18 +15,14 @@ jobs:
 
     steps:
       - name: checkout
-        uses: actions/checkout@v2
+        uses: actions/checkout@v4
 
-      - name: Setup rust environment  
-        uses: actions-rs/toolchain@v1
-        with:
-             profile: minimal
-             toolchain: stable
-             override: true
+      - name: Setup rust environment
+        uses: dtolnay/rust-toolchain@stable
 
       - name: Setup docker
         id: buildx
-        uses: docker/setup-buildx-action@v1
+        uses: docker/setup-buildx-action@v3
 
       - name: Generate keys
         run: make keys
@@ -36,9 +32,6 @@ jobs:
           cd ci && docker build -t test_suite:latest .
           docker run -d -p 4200:4200 -p 4201:4201 -p 4202:4202 -p 4203:4203 -p 4204:4204 -p 4205:4205 -p 4206:4206 test_suite:latest
 
-      - name: Generate Cargo.lock
-        run: cargo generate-lockfile
-
       - uses: actions/cache@v4
         with:
           path: |
@@ -46,16 +39,14 @@ jobs:
             ~/.cargo/registry/index/
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
+            target/
           key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
 
-      - name: Install cargo-all-features
-        run: cargo install cargo-all-features
-
       - name: Run unit tests
-        run: cargo test-all-features --verbose --lib --examples
-      
+        run: cargo test --verbose --all-features --lib --examples
+
       - name: Run doc tests
-        run: cargo test-all-features --verbose --doc
+        run: cargo test --verbose --all-features --doc
 
       - name: Run integration tests
-        run: cargo test --verbose --features "async" --benches --tests
+        run: cargo test --verbose --features async --benches --tests
