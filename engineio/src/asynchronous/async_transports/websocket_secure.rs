@@ -16,6 +16,7 @@ use tokio_tungstenite::Connector;
 use url::Url;
 
 use super::websocket_general::AsyncWebsocketGeneralTransport;
+use crate::Error;
 use crate::TlsConfig;
 
 /// An asynchronous websocket transport type.
@@ -52,18 +53,22 @@ impl WebsocketSecureTransport {
         // When `false`, data is buffered until there is a sufficient amount to send out, thereby avoiding the frequent sending of small packets.
         //
         // See the docs: https://docs.rs/tokio/latest/tokio/net/struct.TcpStream.html#method.set_nodelay
-        let (ws_stream, _) = connect_async_tls_with_config(
-            req,
-            None,
-            /*disable_nagle=*/ false,
-            #[cfg(all(feature = "_native-tls", not(feature = "_rustls-tls")))]
-            tls_config.map(Connector::NativeTls),
-            #[cfg(feature = "_rustls-tls")]
-            tls_config.map(Arc::new).map(Connector::Rustls),
-            #[cfg(not(any(feature = "_native-tls", feature = "_rustls-tls")))]
-            compile_error!("Either feature `_native-tls` or `_rustls-tls` must be enabled"),
+        let (ws_stream, _) = tokio::time::timeout(
+            crate::DEFAULT_CONNECT_TIMEOUT,
+            connect_async_tls_with_config(
+                req,
+                None,
+                /*disable_nagle=*/ false,
+                #[cfg(all(feature = "_native-tls", not(feature = "_rustls-tls")))]
+                tls_config.map(Connector::NativeTls),
+                #[cfg(feature = "_rustls-tls")]
+                tls_config.map(Arc::new).map(Connector::Rustls),
+                #[cfg(not(any(feature = "_native-tls", feature = "_rustls-tls")))]
+                compile_error!("Either feature `_native-tls` or `_rustls-tls` must be enabled"),
+            ),
         )
-        .await?;
+        .await
+        .map_err(|_| Error::OpenTimeout())??;
 
         let (sen, rec) = ws_stream.split();
         let inner = AsyncWebsocketGeneralTransport::new(sen, rec).await;

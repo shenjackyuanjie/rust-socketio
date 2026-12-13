@@ -27,6 +27,16 @@ pub struct Ack {
     callback: Callback<SocketCallback>,
 }
 
+impl crate::ack::AckEntry for Ack {
+    fn id(&self) -> i32 {
+        self.id
+    }
+
+    fn is_expired(&self) -> bool {
+        self.time_started.elapsed() >= self.timeout
+    }
+}
+
 /// A socket which handles communication with the server. It's initialized with
 /// a specific address as well as an optional namespace to connect to. If `None`
 /// is given the server will connect to the default namespace `"/"`.
@@ -40,6 +50,8 @@ pub struct RawClient {
     next_ack_id: Arc<AtomicI32>,
     /// 传输层关闭只通知一次，避免重复调用关闭回调。
     close_notified: Arc<std::sync::atomic::AtomicBool>,
+    /// 连接结束的原因，先发生的那一个生效，用于决定是否需要重连。
+    close_reason: Arc<Mutex<Option<CloseReason>>>,
     // namespace, for multiplexing messages
     nsp: String,
     // Data send in the opening packet (commonly used as for auth)
@@ -66,6 +78,7 @@ impl RawClient {
             outstanding_acks: Arc::new(Mutex::new(Vec::new())),
             next_ack_id: Arc::new(AtomicI32::new(0)),
             close_notified: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            close_reason: Arc::new(Mutex::new(None)),
             auth,
         })
     }
@@ -216,10 +229,16 @@ impl RawClient {
             callback: Callback::<SocketCallback>::new(callback),
         };
 
-        // add the ack to the tuple of outstanding acks
-        self.outstanding_acks.lock()?.push(ack);
+        // 顺手清掉已超时的条目，别让表随着未响应的请求一直涨。
+        let mut outstanding_acks = self.outstanding_acks.lock()?;
+        crate::ack::prune_expired(&mut *outstanding_acks);
+        outstanding_acks.push(ack);
 
-        self.socket.send(socket_packet)?;
+        // 请求没发出去就不会有响应，立刻把这条摘掉，否则它会一直占着表。
+        if let Err(err) = self.socket.send(socket_packet) {
+            outstanding_acks.retain(|ack| ack.id != id);
+            return Err(err);
+        }
         Ok(())
     }
 
@@ -227,6 +246,8 @@ impl RawClient {
         loop {
             match self.socket.poll() {
                 Err(err) => {
+                    // 连底下的 Engine.IO 都报错了，连接同样算传输层结束。
+                    self.notify_close(CloseReason::TransportClose);
                     self.callback(&Event::Error, err.to_string())?;
                     return Err(err);
                 }
@@ -255,12 +276,22 @@ impl RawClient {
 
     /// 每个连接只通知一次关闭，原因取最先发生的那一个。
     fn notify_close(&self, reason: CloseReason) {
+        let recorded = match self.close_reason.lock() {
+            Ok(mut slot) => slot.get_or_insert(reason).clone(),
+            Err(_) => reason,
+        };
+
         if !self
             .close_notified
             .swap(true, std::sync::atomic::Ordering::AcqRel)
         {
-            let _ = self.callback(&Event::Close, reason.as_str());
+            let _ = self.callback(&Event::Close, recorded.as_str());
         }
+    }
+
+    /// 返回本次连接的结束原因；连接还在跑时返回 \`None\`。
+    pub(crate) fn close_reason(&self) -> Option<CloseReason> {
+        self.close_reason.lock().ok().and_then(|slot| slot.clone())
     }
 
     fn callback<P: Into<Payload>>(&self, event: &Event, payload: P) -> Result<()> {
@@ -294,28 +325,20 @@ impl RawClient {
             return Ok(());
         };
 
-        let outstanding_ack = {
-            let mut outstanding_acks = self.outstanding_acks.lock()?;
-            outstanding_acks
-                .iter()
-                .position(|ack| ack.id == id)
-                .map(|pos| outstanding_acks.remove(pos))
+        // 超时的条目在 `take` 里已经被清掉，能取出来的一定还在期限内。
+        // 官方实现同样在超时后直接丢弃 ack id：
+        // https://github.com/socketio/socket.io-client/blob/main/lib/socket.ts#L467-L495
+        let Some(mut ack) = crate::ack::take(&mut *self.outstanding_acks.lock()?, id) else {
+            return Ok(());
         };
 
-        // If we found a matching ack, call its callback otherwise ignore it.
-        // The official implementation just removes the ack id on timeout:
-        // https://github.com/socketio/socket.io-client/blob/main/lib/socket.ts#L467-L495
-        if let Some(mut ack) = outstanding_ack {
-            if ack.time_started.elapsed() < ack.timeout {
-                if let Some(ref payload) = socket_packet.data {
-                    ack.callback.deref_mut()(Payload::from(payload.to_owned()), self.clone());
-                }
+        if let Some(ref payload) = socket_packet.data {
+            ack.callback.deref_mut()(Payload::from(payload.to_owned()), self.clone());
+        }
 
-                if let Some(ref attachments) = socket_packet.attachments {
-                    if let Some(payload) = attachments.first() {
-                        ack.callback.deref_mut()(Payload::Binary(payload.to_owned()), self.clone());
-                    }
-                }
+        if let Some(ref attachments) = socket_packet.attachments {
+            if let Some(payload) = attachments.first() {
+                ack.callback.deref_mut()(Payload::Binary(payload.to_owned()), self.clone());
             }
         }
 

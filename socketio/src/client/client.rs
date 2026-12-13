@@ -4,12 +4,8 @@ use std::{
 };
 
 use super::{ClientBuilder, RawClient};
-use crate::{
-    error::Result,
-    packet::{Packet, PacketId},
-    Error,
-};
-pub(crate) use crate::{event::Event, payload::Payload};
+use crate::{error::Result, packet::Packet};
+pub(crate) use crate::{event::CloseReason, event::Event, payload::Payload};
 use backoff::ExponentialBackoff;
 use backoff::{backoff::Backoff, ExponentialBackoffBuilder};
 
@@ -207,35 +203,56 @@ impl Client {
         }
     }
 
+    /// 本次连接结束的原因；连接还在跑时返回 \`None\`。
+    fn close_reason(&self) -> Option<CloseReason> {
+        self.client
+            .read()
+            .ok()
+            .and_then(|client| client.close_reason())
+    }
+
+    fn reconnect_enabled(&self) -> bool {
+        self.builder
+            .lock()
+            .map(|builder| builder.reconnect)
+            .unwrap_or(false)
+    }
+
+    fn reconnect_on_disconnect(&self) -> bool {
+        self.builder
+            .lock()
+            .map(|builder| builder.reconnect_on_disconnect)
+            .unwrap_or(false)
+    }
+
     fn poll_callback(&self) {
         let mut self_clone = self.clone();
         // Use thread to consume items in iterator in order to call callbacks
-        std::thread::spawn(move || {
-            // 迭代器在底层连接关闭时正常结束，不再反复吐错；只有明确需要重连时才继续下一轮，
-            // 否则结束线程，避免断开后空转。
-            loop {
-                let mut should_reconnect = false;
-                for packet in self_clone.iter() {
-                    should_reconnect = match packet {
-                        Err(Error::IncompleteResponseFromEngineIo(_)) => true,
-                        Ok(Packet {
-                            packet_type: PacketId::Disconnect,
-                            ..
-                        }) => match self_clone.builder.lock() {
-                            Ok(builder) => builder.reconnect_on_disconnect,
-                            Err(_) => false,
-                        },
-                        _ => false,
-                    };
-                    if should_reconnect {
-                        break;
-                    }
-                }
-                if !should_reconnect {
+        std::thread::spawn(move || loop {
+            // 驱动一次连接的全部回调，直到连接结束。
+            for item in self_clone.iter() {
+                if item.is_err() {
+                    // 底层已经报错，连接不可再用，交给下面的原因判定处理。
                     break;
                 }
-                let _ = self_clone.disconnect();
-                let _ = self_clone.reconnect();
+            }
+
+            // 三种退出原因各自决定是否重连，别再把它们混成一个"传输错误"。
+            let should_reconnect = match self_clone.close_reason() {
+                // 手动断开：不重连。
+                Some(CloseReason::IOClientDisconnect) => false,
+                // 服务端踢下：默认不重连，与官方客户端一致。
+                Some(CloseReason::IOServerDisconnect) => self_clone.reconnect_on_disconnect(),
+                // 传输层断开：只有显式允许重连时才重连。
+                Some(CloseReason::TransportClose) => self_clone.reconnect_enabled(),
+                None => false,
+            };
+
+            if !should_reconnect {
+                break;
+            }
+            if self_clone.reconnect().is_err() {
+                break;
             }
         });
     }

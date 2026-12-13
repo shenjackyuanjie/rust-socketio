@@ -1,5 +1,6 @@
 use super::transports::{PollingTransport, WebsocketSecureTransport, WebsocketTransport};
 use crate::error::Result;
+use crate::packet::{Packet, Payload};
 use bytes::Bytes;
 use std::time::Duration;
 use url::Url;
@@ -59,6 +60,13 @@ impl TransportType {
             TransportType::Websocket(transport) => transport,
             TransportType::WebsocketSecure(transport) => transport,
         }
+    }
+
+    /// 把一帧传输数据解成 packet 列表。
+    ///
+    /// polling 的响应体是 \`\x1e\` 分隔的批次，websocket 的一帧就是一个 packet。
+    pub(crate) fn decode(&self, data: Bytes) -> Result<Vec<Packet>> {
+        Payload::decode(data, matches!(self, TransportType::Polling(_)))
     }
 }
 

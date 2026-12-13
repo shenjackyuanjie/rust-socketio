@@ -15,10 +15,8 @@ use tokio::{runtime::Handle, sync::Mutex, time::Instant};
 #[cfg(feature = "async-callbacks")]
 use super::callback::OptionalCallback;
 use crate::{
-    asynchronous::transport::AsyncTransportType,
-    error::Result,
-    packet::{HandshakePacket, Payload},
-    Error, Packet, PacketId,
+    asynchronous::transport::AsyncTransportType, error::Result, packet::HandshakePacket, Error,
+    Packet, PacketId,
 };
 
 #[derive(Clone)]
@@ -134,28 +132,19 @@ impl Socket {
         Ok(())
     }
 
-    /// Helper method that parses bytes and returns an iterator over the elements.
-    fn parse_payload(bytes: Bytes) -> impl Stream<Item = Result<Packet>> {
-        try_stream! {
-            let payload = Payload::try_from(bytes);
-
-            for elem in payload?.into_iter() {
-                yield elem;
-            }
-        }
-    }
-
     /// Creates a stream over the incoming packets, uses the streams provided by the
     /// underlying transport types.
     fn stream(
         mut transport: AsyncTransportType,
     ) -> Pin<Box<impl Stream<Item = Result<Packet>> + 'static + Send>> {
+        // \`as_pin_box\` 需要可变借用，解码规则则要看传输类型，所以先拷一份解析器。
+        let decoder = transport.clone();
         // map the byte stream of the underlying transport
         // to a packet stream
         Box::pin(try_stream! {
             for await payload in transport.as_pin_box() {
-                for await packet in Self::parse_payload(payload?) {
-                    yield packet?;
+                for packet in decoder.decode(payload?)? {
+                    yield packet;
                 }
             }
         })

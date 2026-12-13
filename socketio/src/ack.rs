@@ -14,3 +14,26 @@ pub(crate) fn next_ack_id(next_ack_id: &AtomicI32) -> i32 {
         })
         .unwrap_or(0)
 }
+
+/// 待确认的 ACK 在表里需要对外暴露的信息。
+pub(crate) trait AckEntry {
+    fn id(&self) -> i32;
+
+    /// 已经超过请求方给的期限：此时再收到响应也不会回调。
+    fn is_expired(&self) -> bool;
+}
+
+/// 清掉已经超时的 ACK。
+///
+/// 没有这一步，一直等不到响应的请求会永久留在表里，长跑进程越积越多。
+pub(crate) fn prune_expired<T: AckEntry>(acks: &mut Vec<T>) {
+    acks.retain(|ack| !ack.is_expired());
+}
+
+/// 取走指定 id 的 ACK；已经超时的先被清掉，当作不存在。
+pub(crate) fn take<T: AckEntry>(acks: &mut Vec<T>, id: i32) -> Option<T> {
+    prune_expired(acks);
+    acks.iter()
+        .position(|ack| ack.id() == id)
+        .map(|index| acks.remove(index))
+}

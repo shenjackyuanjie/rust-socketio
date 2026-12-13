@@ -126,9 +126,13 @@ impl ClientBuilder {
 
         let mut url = self.url.clone();
 
-        let handshake: HandshakePacket =
-            Packet::try_from(transport.next().await.ok_or(Error::IncompletePacket())??)?
-                .try_into()?;
+        // 服务端接受连接却不回握手包时，这里没有期限就等于永久挂起。
+        let first = tokio::time::timeout(crate::DEFAULT_CONNECT_TIMEOUT, transport.next())
+            .await
+            .map_err(|_| Error::OpenTimeout())?
+            .ok_or(Error::IncompletePacket())??;
+
+        let handshake: HandshakePacket = Packet::try_from(first)?.try_into()?;
 
         // update the base_url with the new sid
         url.query_pairs_mut().append_pair("sid", &handshake.sid[..]);

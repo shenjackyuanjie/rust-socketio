@@ -1,4 +1,5 @@
 use crate::error::Result;
+use crate::packet::{Packet, Payload};
 use async_trait::async_trait;
 use bytes::Bytes;
 use futures_util::Stream;
@@ -70,5 +71,12 @@ impl AsyncTransportType {
             AsyncTransportType::Websocket(transport) => Box::pin(transport),
             AsyncTransportType::WebsocketSecure(transport) => Box::pin(transport),
         }
+    }
+
+    /// 把一帧传输数据解成 packet 列表。
+    ///
+    /// polling 的响应体是 \`\x1e\` 分隔的批次，websocket 的一帧就是一个 packet。
+    pub(crate) fn decode(&self, data: Bytes) -> Result<Vec<Packet>> {
+        Payload::decode(data, matches!(self, AsyncTransportType::Polling(_)))
     }
 }

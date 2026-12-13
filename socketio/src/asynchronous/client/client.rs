@@ -148,6 +148,9 @@ impl Client {
 
         let socket = builder.inner_create().await?;
 
+        // 旧连接上还没等到响应的 ACK 不会再回来，清掉免得跨重连越积越多。
+        self.outstanding_acks.write().await.clear();
+
         // New inner socket that can be connected
         let mut client_socket = self.socket.write().await;
         *client_socket = socket;
@@ -408,10 +411,21 @@ impl Client {
             callback: Callback::<DynAsyncCallback>::new(callback),
         };
 
-        // add the ack to the tuple of outstanding acks
-        self.outstanding_acks.write().await.push(ack);
+        // 顺手清掉已超时的条目，别让表随着未响应的请求一直涨。
+        let mut outstanding_acks = self.outstanding_acks.write().await;
+        crate::ack::prune_expired(&mut outstanding_acks);
+        outstanding_acks.push(ack);
+        drop(outstanding_acks);
 
-        self.socket.read().await.send(socket_packet).await
+        // 请求没发出去就不会有响应，立刻把这条摘掉，否则它会一直占着表。
+        if let Err(err) = self.socket.read().await.send(socket_packet).await {
+            self.outstanding_acks
+                .write()
+                .await
+                .retain(|ack| ack.id != id);
+            return Err(err);
+        }
+        Ok(())
     }
 
     async fn callback<P: Into<Payload>>(&self, event: &Event, payload: P) -> Result<()> {
@@ -441,26 +455,18 @@ impl Client {
         let Some(id) = socket_packet.id else {
             return Ok(());
         };
-        let ack = {
-            let mut outstanding_acks = self.outstanding_acks.write().await;
-            take_ack(&mut outstanding_acks, id)
-        };
-        let Some(mut ack) = ack else {
+        // 超时的条目在 `take` 里已经被清掉，能取出来的一定还在期限内。
+        let Some(mut ack) = crate::ack::take(&mut *self.outstanding_acks.write().await, id) else {
             return Ok(());
         };
 
-        if ack_is_live(&ack) {
-            if let Some(ref payload) = socket_packet.data {
-                ack.callback.deref_mut()(Payload::from(payload.to_owned()), self.clone()).await;
+        if let Some(ref payload) = socket_packet.data {
+            ack.callback.deref_mut()(Payload::from(payload.to_owned()), self.clone()).await;
+        }
+        if let Some(ref attachments) = socket_packet.attachments {
+            if let Some(payload) = attachments.first() {
+                ack.callback.deref_mut()(Payload::Binary(payload.to_owned()), self.clone()).await;
             }
-            if let Some(ref attachments) = socket_packet.attachments {
-                if let Some(payload) = attachments.first() {
-                    ack.callback.deref_mut()(Payload::Binary(payload.to_owned()), self.clone())
-                        .await;
-                }
-            }
-        } else {
-            trace!("Received an Ack that is now timed out (elapsed time was longer than specified duration)");
         }
         Ok(())
     }
@@ -593,17 +599,6 @@ impl Client {
     }
 }
 
-fn take_ack(outstanding_acks: &mut Vec<Ack>, id: i32) -> Option<Ack> {
-    outstanding_acks
-        .iter()
-        .position(|ack| ack.id == id)
-        .map(|index| outstanding_acks.remove(index))
-}
-
-fn ack_is_live(ack: &Ack) -> bool {
-    ack.time_started.elapsed() < ack.timeout
-}
-
 #[cfg(test)]
 mod test {
 
@@ -641,7 +636,7 @@ mod test {
 
     use rust_engineio::test::tls_connector;
 
-    use super::{ack_is_live, take_ack};
+    use crate::ack::AckEntry;
 
     fn test_ack(id: i32, timeout: Duration, elapsed: Duration) -> Ack {
         Ack {
@@ -680,7 +675,7 @@ mod test {
             test_ack(3, Duration::from_secs(1), Duration::ZERO),
         ];
 
-        assert_eq!(take_ack(&mut outstanding_acks, 2).unwrap().id, 2);
+        assert_eq!(crate::ack::take(&mut outstanding_acks, 2).unwrap().id, 2);
         assert_eq!(
             outstanding_acks
                 .iter()
@@ -693,7 +688,7 @@ mod test {
     #[test]
     fn timed_out_ack_is_not_dispatched() {
         let ack = test_ack(1, Duration::from_millis(10), Duration::from_millis(20));
-        assert!(!ack_is_live(&ack));
+        assert!(ack.is_expired());
     }
 
     #[tokio::test]

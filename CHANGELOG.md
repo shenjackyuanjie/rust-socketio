@@ -44,10 +44,21 @@ The format is based on [Keep a Changelog], and this project adheres to
   notification.
 - The sync iterator integration test now asserts the "iterator ends on close" contract directly
   instead of relying on thread timing.
-- Known limitation (sync client only): a transport-level close now reports `Event::Close`, but the
-  auto-reconnecting wrapper still restarts via `IncompleteResponseFromEngineIo` and closes the old
-  connection with `IOClientDisconnect`, so the close reason of the first failure is not preserved.
-  Unifying the reconnect decision on "manual / server / transport" is the next planned step.
+- WebSocket frames are no longer decoded as polling batches. A WebSocket frame carries exactly one
+  Engine.IO packet, so `0x1e` bytes inside a binary frame are data, not separators; previously an
+  attachment containing `0x1e` was silently truncated. Polling still splits on the separator.
+- The synchronous auto-reconnecting client now decides from the recorded close reason: `io client
+  disconnect` never reconnects, `io server disconnect` follows `reconnect_on_disconnect`, and
+  `transport close` follows `reconnect`. Before, a transport failure was detected only through
+  `IncompleteResponseFromEngineIo` and every restart closed the old connection with
+  `IOClientDisconnect`, losing the real reason.
+- Opening a connection is bounded by `rust_engineio::DEFAULT_CONNECT_TIMEOUT` (15s): the TCP/TLS
+  handshake, the async Engine.IO handshake read and the WebSocket upgrade probe all fail with
+  `Error::OpenTimeout` instead of waiting forever on a server that never answers.
+- Outstanding ACKs are reclaimed in both clients: an ACK whose `emit` failed is removed right away,
+  expired entries are pruned whenever the table is touched (previously they stayed until the same id
+  was acked), and the async client clears its table on reconnect so callbacks are not inherited by
+  the next connection.
 
 ## <a name="080">[0.8.0] - _Shared protocol decisions and behaviour parity_ </a>
 

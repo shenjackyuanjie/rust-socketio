@@ -162,6 +162,19 @@ impl Payload {
     // see https://en.wikipedia.org/wiki/Delimiter#ASCII_delimited_text
     const SEPARATOR: char = '\x1e';
 
+    /// 把一帧传输数据解成 packet 列表。
+    ///
+    /// \`batched\` 为真时按 \`SEPARATOR\` 拆开：polling 的一次响应体是 \`packet\` 批次。
+    /// 为假时整帧就是一个 packet：websocket 一帧一个包，二进制帧内容里出现 \`0x1e\`
+    /// 是合法数据，不能当分隔符，否则附件会被静默截断。
+    pub(crate) fn decode(data: Bytes, batched: bool) -> Result<Vec<Packet>> {
+        if batched {
+            Ok(Payload::try_from(data)?.into_iter().collect())
+        } else {
+            Ok(vec![Packet::try_from(data)?])
+        }
+    }
+
     #[cfg(test)]
     pub fn len(&self) -> usize {
         self.0.len()
@@ -293,6 +306,22 @@ mod tests {
         assert_eq!(packets[2].data, Bytes::from_static(b"Hello"));
 
         assert_eq!(Bytes::try_from(packets).unwrap(), data);
+    }
+
+    #[test]
+    fn test_binary_frame_keeps_separator_bytes() {
+        // WebSocket 一帧就是一个 packet：二进制里出现 0x1e 是合法数据，不能当分隔符。
+        let frame = Bytes::from_static(b"4\x01\x1e\x02");
+        let packets = Payload::decode(frame, false).unwrap();
+        assert_eq!(packets.len(), 1);
+        assert_eq!(packets[0].packet_id, PacketId::Message);
+        assert_eq!(packets[0].data, Bytes::from_static(b"\x01\x1e\x02"));
+
+        // polling 的响应体是真正的批次，分隔符照常生效。
+        let body = Bytes::from_static(b"4a\x1e4b");
+        let packets = Payload::decode(body, true).unwrap();
+        assert_eq!(packets.len(), 2);
+        assert_eq!(packets[1].data, Bytes::from_static(b"b"));
     }
 
     #[test]

@@ -47,9 +47,9 @@ impl AsyncWebsocketGeneralTransport {
             ))?))
             .await?;
 
-        let msg = receiver
-            .next()
+        let msg = tokio::time::timeout(crate::DEFAULT_CONNECT_TIMEOUT, receiver.next())
             .await
+            .map_err(|_| Error::OpenTimeout())?
             .ok_or(Error::IllegalWebsocketUpgrade())??;
 
         if msg.into_data() != Bytes::from(Packet::new(PacketId::Pong, Bytes::from("probe"))) {
@@ -85,7 +85,8 @@ impl AsyncWebsocketGeneralTransport {
             Message::Text(str) => Ok(Some(Bytes::from(str))),
             Message::Binary(data) => {
                 let mut msg = BytesMut::with_capacity(data.len() + 1);
-                msg.put_u8(PacketId::Message as u8);
+                // 补上 Engine.IO 的 message 前缀，让整帧能被 \`Packet::try_from\` 直接解析。
+                msg.put_u8(u8::from(PacketId::Message) + b'0');
                 msg.put(data.as_ref());
                 Ok(Some(msg.freeze()))
             }

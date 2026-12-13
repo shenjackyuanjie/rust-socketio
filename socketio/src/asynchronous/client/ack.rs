@@ -16,3 +16,12 @@ pub(crate) struct Ack {
     pub time_started: Instant,
     pub callback: Callback<DynAsyncCallback>,
 }
+impl crate::ack::AckEntry for Ack {
+    fn id(&self) -> i32 {
+        self.id
+    }
+
+    fn is_expired(&self) -> bool {
+        self.time_started.elapsed() >= self.timeout
+    }
+}

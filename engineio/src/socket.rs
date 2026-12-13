@@ -2,9 +2,8 @@ use crate::callback::OptionalCallback;
 use crate::transport::TransportType;
 
 use crate::error::{Error, Result};
-use crate::packet::{HandshakePacket, Packet, PacketId, Payload};
+use crate::packet::{HandshakePacket, Packet, PacketId};
 use bytes::Bytes;
-use std::convert::TryFrom;
 use std::sync::RwLock;
 use std::time::Duration;
 use std::{fmt::Debug, sync::atomic::Ordering};
@@ -33,7 +32,7 @@ pub struct Socket {
     last_pong: Arc<Mutex<Instant>>,
     connection_data: Arc<HandshakePacket>,
     /// Since we get packets in payloads it's possible to have a state where only some of the packets have been consumed.
-    remaining_packets: Arc<RwLock<Option<crate::packet::IntoIter>>>,
+    remaining_packets: Arc<RwLock<Option<std::vec::IntoIter<Packet>>>>,
     max_ping_timeout: u64,
 }
 
@@ -148,8 +147,8 @@ impl Socket {
                     continue;
                 }
 
-                let payload = Payload::try_from(data)?;
-                let mut iter = payload.into_iter();
+                let packets = self.transport.decode(data)?;
+                let mut iter = packets.into_iter();
 
                 if let Some(packet) = iter.next() {
                     *self.remaining_packets.write()? = Some(iter);

@@ -92,6 +92,11 @@ pub mod transports;
 
 pub const ENGINE_IO_VERSION: i32 = 4;
 
+/// 建立连接的默认期限，覆盖 TCP/TLS 握手、Engine.IO 握手与 WebSocket 升级探测。
+///
+/// 服务端接受连接却不回包时，没有期限的等待会一直挂着，调用方永远拿不到失败。
+pub const DEFAULT_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
 /// Engine.IO 的 `t` 查询参数，用于绕开中间层缓存。
 ///
 /// 服务端只把它当作一次性标记，本身不参与任何校验。用毫秒时间戳加进程内自增序号，

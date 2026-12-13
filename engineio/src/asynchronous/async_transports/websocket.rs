@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use crate::asynchronous::transport::AsyncTransport;
 use crate::error::Result;
+use crate::Error;
 use async_trait::async_trait;
 use bytes::Bytes;
 use futures_util::stream::StreamExt;
@@ -38,7 +39,10 @@ impl WebsocketTransport {
             req.headers_mut().extend(map);
         }
 
-        let (ws_stream, _) = connect_async(req).await?;
+        let (ws_stream, _) =
+            tokio::time::timeout(crate::DEFAULT_CONNECT_TIMEOUT, connect_async(req))
+                .await
+                .map_err(|_| Error::OpenTimeout())??;
         let (sen, rec) = ws_stream.split();
 
         let inner = AsyncWebsocketGeneralTransport::new(sen, rec).await;
