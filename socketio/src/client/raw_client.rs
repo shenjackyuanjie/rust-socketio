@@ -436,6 +436,8 @@ mod test {
 
     #[cfg(feature = "_rustls-tls")]
     fn tls_config() -> rustls::ClientConfig {
+        // 走进程默认 CryptoProvider，避免替使用者强绑某个 provider 特性。
+        #[allow(deprecated)]
         rustls::ClientConfig::builder()
             .with_root_certificates(rustls::RootCertStore::empty())
             .with_no_client_auth()

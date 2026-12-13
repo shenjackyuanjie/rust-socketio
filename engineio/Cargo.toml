@@ -1,6 +1,6 @@
 [package]
 name = "rust_engineio"
-version = "0.6.0"
+version = "0.7.0"
 authors = ["Bastian Kersting <bastian@cmbt.de>"]
 edition = "2021"
 description = "An implementation of a engineio client written in rust."
@@ -17,29 +17,26 @@ all-features = true
 base64 = "0.23.1"
 bytes = "1.12.2"
 reqwest = { version = "0.13.5", features = ["blocking", "stream"], default-features = false }
-adler32 = "1.2.0"
-serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.154"
-http = "1.5.0"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+http = "1.6.0"
 tokio-tungstenite = { version = "0.30.0", features = ["url"] }
-tungstenite = "0.30.0"
-tokio = "1.54.1"
+tokio = "1.54.2"
 futures-util = { version = "0.3.34", default-features = false, features = ["sink"] }
 async-trait = "0.1.92"
 async-stream = "0.3.6"
 thiserror = "2.0.21"
 native-tls = { version = "0.2.18", optional = true }
-rustls = { version = "0.23.46", default-features = false, optional = true }
+rustls = { version = "0.23.49", default-features = false, optional = true }
 rustls-pemfile = { version = "2.2.0", optional = true }
-url = "2.5.8"
+url = "2.5.9"
 
 [dev-dependencies]
 criterion = { version = "0.8.2", features = ["async_tokio"] }
-lazy_static = "1.5.1"
 rustls-pemfile = "2.2.0"
 
 [dev-dependencies.tokio]
-version = "1.54.1"
+version = "1.54.2"
 # we need the `#[tokio::test]` macro
 features = ["macros", "rt-multi-thread"]
 

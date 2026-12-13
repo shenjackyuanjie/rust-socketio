@@ -599,7 +599,7 @@ impl Client {
 
 fn allocate_ack_id(next_ack_id: &AtomicI32) -> i32 {
     next_ack_id
-        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
             Some(if current == i32::MAX { 0 } else { current + 1 })
         })
         .unwrap_or(0)

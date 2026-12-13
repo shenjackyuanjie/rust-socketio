@@ -37,6 +37,7 @@ fn tls_connector(buf: &[u8]) -> rust_socketio::TlsConfig {
                 .add(cert.expect("Invalid PEM cert"))
                 .expect("Failed to add cert to store");
         }
+        #[allow(deprecated)]
         let mut config = rustls::ClientConfig::builder()
             .with_root_certificates(root_store)
             .with_no_client_auth();

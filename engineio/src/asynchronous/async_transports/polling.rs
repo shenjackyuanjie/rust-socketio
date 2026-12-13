@@ -1,4 +1,3 @@
-use adler32::adler32;
 use async_stream::try_stream;
 use async_trait::async_trait;
 use base64::{engine::general_purpose, Engine as _};
@@ -7,7 +6,6 @@ use futures_util::{Stream, StreamExt};
 use http::HeaderMap;
 use reqwest::{Client, ClientBuilder, Response};
 use std::fmt::Debug;
-use std::time::SystemTime;
 use std::{pin::Pin, sync::Arc};
 use tokio::sync::RwLock;
 use url::Url;
@@ -56,9 +54,8 @@ impl PollingTransport {
     }
 
     fn address(mut url: Url) -> Result<Url> {
-        let reader = format!("{:#?}", SystemTime::now());
-        let hash = adler32(reader.as_bytes()).unwrap();
-        url.query_pairs_mut().append_pair("t", &hash.to_string());
+        url.query_pairs_mut()
+            .append_pair("t", &crate::cache_buster().to_string());
         Ok(url)
     }
 

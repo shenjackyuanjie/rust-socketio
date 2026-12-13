@@ -1,8 +1,7 @@
 use super::transports::{PollingTransport, WebsocketSecureTransport, WebsocketTransport};
 use crate::error::Result;
-use adler32::adler32;
 use bytes::Bytes;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 use url::Url;
 
 pub trait Transport {
@@ -24,10 +23,9 @@ pub trait Transport {
 
     /// Full query address
     fn address(&self) -> Result<Url> {
-        let reader = format!("{:#?}", SystemTime::now());
-        let hash = adler32(reader.as_bytes()).unwrap();
         let mut url = self.base_url()?;
-        url.query_pairs_mut().append_pair("t", &hash.to_string());
+        url.query_pairs_mut()
+            .append_pair("t", &crate::cache_buster().to_string());
         Ok(url)
     }
 }

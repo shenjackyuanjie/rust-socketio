@@ -253,8 +253,8 @@ mod criterion_wrappers {
 
     use bytes::Bytes;
     use criterion::Criterion;
-    use lazy_static::lazy_static;
     use rust_engineio::{Packet, PacketId};
+    use std::sync::LazyLock;
     use tokio::runtime::{Builder, Runtime};
 
     use super::tests::{
@@ -264,10 +264,8 @@ mod criterion_wrappers {
     };
     use super::util::{engine_io_url, engine_io_url_secure};
 
-    lazy_static! {
-        static ref RUNTIME: Arc<Runtime> =
-            Arc::new(Builder::new_multi_thread().enable_all().build().unwrap());
-    }
+    static RUNTIME: LazyLock<Arc<Runtime>> =
+        LazyLock::new(|| Arc::new(Builder::new_multi_thread().enable_all().build().unwrap()));
 
     pub fn criterion_engine_io_socket_build(c: &mut Criterion) {
         let url = engine_io_url().unwrap();

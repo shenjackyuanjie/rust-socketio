@@ -12,7 +12,8 @@ The format is based on [Keep a Changelog], and this project adheres to
 ## Overview
 
 * [unreleased](#unreleased)
-* [`0.5.0`](#060) - _2024.04.16_
+* [`0.7.0`](#070) - _2026.12.14_
+* [`0.6.0`](#060) - _2024.04.16_
 * [`0.5.0`](#050) - _2024.03.31_
 * [`0.4.4`](#044) - _2023.11.18_
 * [`0.4.3`](#043) - _2023.07.08_
@@ -36,7 +37,24 @@ The format is based on [Keep a Changelog], and this project adheres to
 
 ## _[Unreleased]_
 
-- Update compatible Rust dependencies for Engine.IO and Socket.IO, including `reqwest`, `tokio`, `rustls`, and `serde_json`.
+## <a name="070">[0.7.0] - _Dependency refresh and leaner dependency tree_ </a>
+
+_2026.12.14_
+
+- Bump every direct dependency to its latest release, including `reqwest` 0.13,
+  `tokio-tungstenite` 0.30, `rustls` 0.23.49, `http` 1.6, `tokio` 1.54, `serde_json` 1.0.157 and
+  `rand` 0.10.5.
+- The minimum supported Rust version is now 1.85, required by `reqwest` and `tokio-tungstenite`.
+  Running the test suite additionally needs 1.93 because of `serial_test`.
+- Keep building rustls client configurations through the process-default `CryptoProvider`
+  (annotated with `#[allow(deprecated)]`) so the crates do not force `aws-lc-rs` or `ring` on
+  downstream users after rustls 0.23.49 deprecated `ClientConfig::builder()`, and switch to
+  `Atomic::try_update`, the renamed `fetch_update`.
+- Remove the `adler32` dependency. The `t` cache-buster query parameter is now a plain
+  millisecond timestamp instead of an adler32 hash of the formatted `SystemTime` debug output.
+- Remove the direct `tungstenite` dependency and use the re-export from `tokio-tungstenite`.
+- Replace the `lazy_static` dev-dependency used by the benchmarks with `std::sync::LazyLock`.
+- Remove the unused `adler32` dependency from the Socket.IO crate.
 
 ## <a name="060">[0.6.0] - _Multi-payload fix and http 1.0_ </a>
 
@@ -285,4 +303,3 @@ _2021.01.05_
     * custom events like "foo", "on_payment", etc.
     * send json-data to the server (recommended to use serde_json as it provides safe handling of json data).
     * send json-data to the server and receive an ack with a possible message.
-

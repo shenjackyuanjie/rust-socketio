@@ -91,6 +91,16 @@ pub mod transports;
 
 pub const ENGINE_IO_VERSION: i32 = 4;
 
+/// Engine.IO 的 `t` 查询参数，用于绕开中间层缓存。
+///
+/// 服务端只把它当作一次性标记，本身不参与任何校验，这里用毫秒时间戳填充。
+pub(crate) fn cache_buster() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis())
+        .unwrap_or_default()
+}
+
 /// Contains the error type which will be returned with every result in this
 /// crate. Handles all kinds of errors.
 pub mod error;
@@ -144,6 +154,9 @@ pub mod test {
                     .add(cert.expect("Invalid PEM cert"))
                     .expect("Failed to add cert to store");
             }
+            // `builder()` 走进程默认的 CryptoProvider，这样本 crate 不必替使用者选
+            // aws-lc-rs 还是 ring；rustls 0.23.49 起它被标记为 deprecated。
+            #[allow(deprecated)]
             let mut config = rustls::ClientConfig::builder()
                 .with_root_certificates(root_store)
                 .with_no_client_auth();

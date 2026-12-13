@@ -1,9 +1,8 @@
 use crate::error::Result;
-use adler32::adler32;
 use async_trait::async_trait;
 use bytes::Bytes;
 use futures_util::Stream;
-use std::{pin::Pin, time::SystemTime};
+use std::pin::Pin;
 use url::Url;
 
 use super::async_transports::{PollingTransport, WebsocketSecureTransport, WebsocketTransport};
@@ -26,10 +25,9 @@ pub trait AsyncTransport: Stream<Item = Result<Bytes>> + Unpin {
     where
         Self: Sized,
     {
-        let reader = format!("{:#?}", SystemTime::now());
-        let hash = adler32(reader.as_bytes()).unwrap();
         let mut url = self.base_url().await?;
-        url.query_pairs_mut().append_pair("t", &hash.to_string());
+        url.query_pairs_mut()
+            .append_pair("t", &crate::cache_buster().to_string());
         Ok(url)
     }
 }
