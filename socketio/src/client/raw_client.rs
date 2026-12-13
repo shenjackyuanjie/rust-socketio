@@ -183,6 +183,9 @@ impl RawClient {
         // 不在回调里时立刻发通知；在回调里时 `notify_close` 只记账，
         // 通知留给轮询线程补发，避免重入回调表。
         self.notify_close(CloseReason::IOClientDisconnect);
+
+        // 已经断开：待确认的 ACK 不会再有响应，摘掉免得回调闭包与 client 互相持有。
+        self.clear_acks();
         result
     }
 
@@ -268,6 +271,8 @@ impl RawClient {
         loop {
             match self.socket.poll() {
                 Err(err) => {
+                    // 这条连接不能再用：后续 `emit` 直接报错，不再登记永远等不到的 ACK。
+                    self.socket.mark_closed();
                     // 只有引擎层失败才算传输关闭；解码/协议错误不该触发自动重连。
                     if matches!(
                         err,

@@ -143,6 +143,11 @@ impl Socket {
         Ok(socket_packet)
     }
 
+    /// 标记这条连接已经不可用：后续 `send` 会直接报错。
+    pub(super) fn mark_closed(&self) {
+        self.connected.store(false, Ordering::Release);
+    }
+
     fn is_engineio_connected(&self) -> Result<bool> {
         Ok(self.engine_client.is_connected()?)
     }

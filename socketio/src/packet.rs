@@ -42,11 +42,9 @@ impl Packet {
     ) -> Result<Packet> {
         match payload {
             Payload::Binary(bin_data) => Ok(Packet::new(
-                if id.is_some() {
-                    PacketId::BinaryAck
-                } else {
-                    PacketId::BinaryEvent
-                },
+                // 带 id 的二进制请求仍然是 BinaryEvent：BinaryAck 是"回给对端 ack 的
+                // 响应"，用在这里会让服务端找不到对应的 event。
+                PacketId::BinaryEvent,
                 nsp.to_owned(),
                 Some(serde_json::Value::String(event.into()).to_string()),
                 id,
@@ -608,6 +606,18 @@ mod test {
                 attachments: Some(vec![Bytes::from_static(&[0, 4, 9])])
             }
         )
+    }
+
+    #[test]
+    fn binary_request_with_ack_id_stays_an_event() {
+        // 带 id 的二进制请求要服务端回 ack，但它仍然是请求：写成 BinaryAck 会让服务端
+        // 把它当成对某个 ack 的响应，找不到对应事件。
+        let payload = Payload::Binary(Bytes::from_static(&[1, 2, 3]));
+        let result = Packet::new_from_payload(payload, "upload".into(), "/", Some(7)).unwrap();
+
+        assert_eq!(result.packet_type, PacketId::BinaryEvent);
+        assert_eq!(result.id, Some(7));
+        assert_eq!(result.attachment_count, 1);
     }
 
     #[test]
