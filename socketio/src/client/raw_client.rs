@@ -152,13 +152,9 @@ impl RawClient {
 
         // TODO: logging
         let _ = self.socket.send(disconnect_packet);
-        self.socket.disconnect()?;
-
-        // 主动断开已经通知过，后面传输层关闭时不要再补一次 `TransportClose`。
-        self.close_notified
-            .store(true, std::sync::atomic::Ordering::Release);
-        let _ = self.callback(&Event::Close, CloseReason::IOClientDisconnect.as_str()); // trigger on_close
-        Ok(())
+        let result = self.socket.disconnect();
+        self.notify_close(CloseReason::IOClientDisconnect);
+        result
     }
 
     /// Sends a message to the server but `alloc`s an `ack` to check whether the
@@ -243,14 +239,9 @@ impl RawClient {
                     }
                 }
                 Ok(None) => {
-                    // 传输层关闭：与异步客户端一致，补发一次 `Event::Close`，
+                    // 传输层关闭：与异步客户端一致，补一次 `Event::Close`，
                     // 让调用方知道是断链而不是正常收尾。
-                    if !self
-                        .close_notified
-                        .swap(true, std::sync::atomic::Ordering::AcqRel)
-                    {
-                        self.callback(&Event::Close, CloseReason::TransportClose.as_str())?;
-                    }
+                    self.notify_close(CloseReason::TransportClose);
                     return Ok(None);
                 }
             }
@@ -260,6 +251,16 @@ impl RawClient {
     #[cfg(test)]
     pub(crate) fn iter(&self) -> Iter<'_> {
         Iter { socket: self }
+    }
+
+    /// 每个连接只通知一次关闭，原因取最先发生的那一个。
+    fn notify_close(&self, reason: CloseReason) {
+        if !self
+            .close_notified
+            .swap(true, std::sync::atomic::Ordering::AcqRel)
+        {
+            let _ = self.callback(&Event::Close, reason.as_str());
+        }
     }
 
     fn callback<P: Into<Payload>>(&self, event: &Event, payload: P) -> Result<()> {
@@ -392,10 +393,7 @@ impl RawClient {
                     self.callback(&Event::Connect, "")?;
                 }
                 PacketId::Disconnect => {
-                    // 服务端主动断开也算已经通知，避免随后传输层关闭时重复回调。
-                    self.close_notified
-                        .store(true, std::sync::atomic::Ordering::Release);
-                    self.callback(&Event::Close, CloseReason::IOServerDisconnect.as_str())?;
+                    self.notify_close(CloseReason::IOServerDisconnect);
                 }
                 PacketId::ConnectError => {
                     self.callback(
