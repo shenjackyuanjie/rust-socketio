@@ -35,8 +35,9 @@ pub struct ClientBuilder {
     pub(crate) address: String,
     on: Arc<Mutex<HashMap<Event, Callback<SocketCallback>>>>,
     on_any: Arc<Mutex<Option<Callback<SocketAnyCallback>>>>,
-    /// 同一份回调表被所有克隆共享，重入标记也必须跟着表走而不是跟着连接走。
-    in_callback: Arc<std::sync::atomic::AtomicBool>,
+    /// 同一份回调表被所有克隆共享，正在执行回调的线程也必须跟着表走：
+    /// 只有"这张表的回调栈里已经有本线程"才算重入，别的线程在用表不算。
+    in_callback: Arc<Mutex<std::collections::HashSet<std::thread::ThreadId>>>,
     namespace: String,
     tls_config: Option<TlsConfig>,
     opening_headers: Option<HeaderMap>,
@@ -86,7 +87,7 @@ impl ClientBuilder {
             address: address.into(),
             on: Arc::new(Mutex::new(HashMap::new())),
             on_any: Arc::new(Mutex::new(None)),
-            in_callback: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            in_callback: Arc::new(Mutex::new(std::collections::HashSet::new())),
             namespace: "/".to_owned(),
             tls_config: None,
             opening_headers: None,

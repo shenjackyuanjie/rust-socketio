@@ -52,9 +52,8 @@ pub struct RawClient {
     close_notified: Arc<std::sync::atomic::AtomicBool>,
     /// 连接结束的原因，先发生的那一个生效，用于决定是否需要重连。
     close_reason: Arc<Mutex<Option<CloseReason>>>,
-    /// 当前线程是否正在执行用户回调；回调表与标记都由 builder 共享，
-    /// 所以另一条同源连接在回调里断开时也不会重入同一把表锁。
-    in_callback: Arc<std::sync::atomic::AtomicBool>,
+    /// 正在执行这张回调表的线程集合（与回调表一起由 builder 共享）。
+    in_callback: Arc<Mutex<std::collections::HashSet<std::thread::ThreadId>>>,
     /// 用户主动断开后置位；跨重连共享，用来撤销在途重连。
     stop_requested: Arc<std::sync::atomic::AtomicBool>,
     // namespace, for multiplexing messages
@@ -72,7 +71,7 @@ impl RawClient {
         on_any: Arc<Mutex<Option<Callback<SocketAnyCallback>>>>,
         auth: Option<Value>,
         stop_requested: Arc<std::sync::atomic::AtomicBool>,
-        in_callback: Arc<std::sync::atomic::AtomicBool>,
+        in_callback: Arc<Mutex<std::collections::HashSet<std::thread::ThreadId>>>,
     ) -> Result<Self> {
         Ok(RawClient {
             socket,
@@ -319,9 +318,9 @@ impl RawClient {
     fn notify_close(&self, reason: CloseReason) {
         self.record_close_reason(reason.clone());
 
-        // 回调里调用 `disconnect()` 时我们已经持有回调表的锁，再进 `callback` 会自锁。
-        // 这种情况下只留原因，通知由轮询线程在连接收尾时补发。
-        if self.in_callback.load(std::sync::atomic::Ordering::Acquire) {
+        // 同一个线程已经在这张表的回调里时，再进 `callback` 会自锁：只留原因，
+        // 通知由轮询线程在连接收尾时补发。别的线程在用表不算重入。
+        if self.in_callback_thread() {
             return;
         }
 
@@ -345,6 +344,14 @@ impl RawClient {
             None,
         ));
         let _ = self.socket.disconnect();
+    }
+
+    /// 本线程是否正在执行这张回调表的回调。
+    fn in_callback_thread(&self) -> bool {
+        self.in_callback
+            .lock()
+            .map(|threads| threads.contains(&std::thread::current().id()))
+            .unwrap_or(false)
     }
 
     /// 用户是否已经要求断开（跨重连有效）。
@@ -379,22 +386,32 @@ impl RawClient {
     }
 
     fn callback<P: Into<Payload>>(&self, event: &Event, payload: P) -> Result<()> {
-        // 标记"正在回调里"，让 `notify_close` 知道不能重入这张表。
-        struct InCallback<'a>(&'a std::sync::atomic::AtomicBool);
+        // 记录"本线程正在执行这张表的回调"，让 `notify_close` 知道不能重入。
+        struct InCallback<'a> {
+            threads: &'a Mutex<std::collections::HashSet<std::thread::ThreadId>>,
+            thread: std::thread::ThreadId,
+        }
         impl Drop for InCallback<'_> {
             fn drop(&mut self) {
-                self.0.store(false, std::sync::atomic::Ordering::Release);
+                if let Ok(mut threads) = self.threads.lock() {
+                    threads.remove(&self.thread);
+                }
             }
         }
 
         let mut on = self.on.lock()?;
         let mut on_any = self.on_any.lock()?;
 
-        // 表锁到手之后再置标记：同源连接都必须先拿这把锁，因此标记在该临界区内可靠；
-        // 标记的复位由 `InCallback` 在表锁释放之前完成（声明顺序保证 drop 顺序）。
-        self.in_callback
-            .store(true, std::sync::atomic::Ordering::Release);
-        let _guard = InCallback(&self.in_callback);
+        // 表锁到手之后再记录：同源连接都必须先拿这把锁，登记在该临界区内可靠；
+        // 移除由 `InCallback` 在表锁释放之前完成（声明顺序保证 drop 顺序）。
+        let thread = std::thread::current().id();
+        if let Ok(mut threads) = self.in_callback.lock() {
+            threads.insert(thread);
+        }
+        let _guard = InCallback {
+            threads: &self.in_callback,
+            thread,
+        };
 
         let lock = on.deref_mut();
         let on_any_lock = on_any.deref_mut();
@@ -412,8 +429,8 @@ impl RawClient {
             }
             _ => {}
         }
-        drop(on);
-        drop(on_any);
+        // 这里不显式 drop 表锁：`_guard` 最后声明，先于锁析构，
+        // 保证"移除本线程标记"发生在释放表锁之前。
         Ok(())
     }
 
