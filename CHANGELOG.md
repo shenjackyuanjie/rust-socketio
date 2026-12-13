@@ -80,6 +80,19 @@ The format is based on [Keep a Changelog], and this project adheres to
 - Ack expiry is still judged when the response is handled, not when it arrived: a response that was
   in flight may be ignored, and an expired entry is reclaimed lazily instead of through a timer. The
   official client fires an error callback from a timer instead; this crate stays silent, as before.
+
+### Known limitations
+
+- An ACK that was already read but not yet handed to its callback can still be dropped when the
+  connection ends in the same instant (`handle_ack` vs `clear_acks`); the crate has no way to tell
+  "already received" from "never received".
+- Attachment collection has no deadline of its own: as long as the server keeps sending heartbeats,
+  a connection that never delivers the announced attachments keeps the poll loop busy. The engine
+  ping timeout still catches a dead link.
+- A blocking WebSocket write has no timeout of its own; a peer that stops reading can make
+  `disconnect()` wait for backpressure.
+- `reconnect(false)` disables reconnection entirely; `reconnect_on_disconnect(true)` only takes
+  effect when reconnection is enabled, matching the official client.
 - Packets batched with the handshake response in the same polling body are no longer dropped: the
   builder keeps them and the socket dispatches them first, in order, before reading the transport.
   The `Open` check now lives in `HandshakePacket::try_from`, so both clients reject a non-`Open`
