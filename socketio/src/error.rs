@@ -50,6 +50,16 @@ pub enum Error {
 
 pub(crate) type Result<T> = std::result::Result<T, Error>;
 
+impl Error {
+    /// 底层连接已经关闭时返回 `true`（目前只识别 WebSocket 的 `AlreadyClosed`）。
+    pub fn is_already_closed(&self) -> bool {
+        match self {
+            Error::IncompleteResponseFromEngineIo(inner) => inner.is_already_closed(),
+            _ => false,
+        }
+    }
+}
+
 impl<T> From<std::sync::PoisonError<T>> for Error {
     fn from(_: std::sync::PoisonError<T>) -> Self {
         Self::InvalidPoisonedLock()

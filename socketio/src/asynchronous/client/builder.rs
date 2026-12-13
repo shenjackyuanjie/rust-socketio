@@ -58,8 +58,6 @@ impl ClientBuilder {
     ///             match payload {
     ///                 Payload::Text(values) => println!("Received: {:#?}", values),
     ///                 Payload::Binary(bin_data) => println!("Received bytes: {:#?}", bin_data),
-    ///                 // This is deprecated, use Payload::Text instead
-    ///                 Payload::String(str) => println!("Received: {}", str),
     ///             }
     ///         }.boxed()
     ///     };
@@ -131,8 +129,6 @@ impl ClientBuilder {
     ///                 match payload {
     ///                     Payload::Text(values) => println!("Received: {:#?}", values),
     ///                     Payload::Binary(bin_data) => println!("Received bytes: {:#?}", bin_data),
-    ///                     // This is deprecated, use Payload::Text instead
-    ///                     Payload::String(str) => println!("Received: {}", str),
     ///                 }
     ///             }
     ///             .boxed()
@@ -168,7 +164,6 @@ impl ClientBuilder {
     ///                     Payload::Text(values) => println!("Received: {:#?}", values),
     ///                     Payload::Binary(bin_data) => println!("Received bytes: {:#?}", bin_data),
     ///                     // This is deprecated use Payload::Text instead
-    ///                     Payload::String(str) => println!("Received: {}", str),
     ///                 }
     ///             }
     ///             .boxed() // <-- this makes sure we end up with a `BoxFuture<_>`
@@ -245,8 +240,8 @@ impl ClientBuilder {
     ///         .namespace("/admin")
     ///         .on_any(|event, payload, _client| {
     ///             async {
-    ///                 if let Payload::String(str) = payload {
-    ///                     println!("{}: {}", String::from(event), str);
+    ///                 if let Payload::Text(values) = payload {
+    ///                     println!("{}: {:?}", String::from(event), values);
     ///                 }
     ///             }.boxed()
     ///         })

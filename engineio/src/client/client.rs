@@ -150,7 +150,7 @@ impl ClientBuilder {
         let transport = PollingTransport::new(
             self.url.clone(),
             self.tls_config.clone(),
-            self.headers.clone().map(|v| v.try_into().unwrap()),
+            self.headers.clone().map(TryInto::try_into).transpose()?,
         );
 
         self.handshake_with_transport(&transport)
@@ -175,7 +175,7 @@ impl ClientBuilder {
         let transport = PollingTransport::new(
             self.url,
             self.tls_config,
-            self.headers.map(|v| v.try_into().unwrap()),
+            self.headers.map(TryInto::try_into).transpose()?,
         );
 
         // SAFETY: handshake function called previously.
@@ -325,7 +325,7 @@ impl Client {
                     self.socket.handle_close();
                 }
                 PacketId::Open => {
-                    unreachable!("Won't happen as we open the connection beforehand");
+                    return Err(Error::InvalidPacket());
                 }
                 PacketId::Upgrade => {
                     // this is already checked during the handshake, so just do nothing here
@@ -335,9 +335,8 @@ impl Client {
                     self.emit(Packet::new(PacketId::Pong, Bytes::new()))?;
                 }
                 PacketId::Pong => {
-                    // this will never happen as the pong packet is
-                    // only sent by the client
-                    unreachable!();
+                    // 服务端不会发 Pong，收到就当成非法报文，与异步实现保持一致
+                    return Err(Error::InvalidPacket());
                 }
                 PacketId::Noop => (),
             }

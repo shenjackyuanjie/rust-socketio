@@ -2,13 +2,13 @@ use super::callback::Callback;
 use crate::packet::{Packet, PacketId};
 use crate::Error;
 pub(crate) use crate::{event::CloseReason, event::Event, payload::Payload};
-use rand::RngExt;
 use serde_json::Value;
 
 use crate::client::callback::{SocketAnyCallback, SocketCallback};
 use crate::error::Result;
 use std::collections::HashMap;
 use std::ops::DerefMut;
+use std::sync::atomic::AtomicI32;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use std::time::Instant;
@@ -37,6 +37,7 @@ pub struct RawClient {
     on: Arc<Mutex<HashMap<Event, Callback<SocketCallback>>>>,
     on_any: Arc<Mutex<Option<Callback<SocketAnyCallback>>>>,
     outstanding_acks: Arc<Mutex<Vec<Ack>>>,
+    next_ack_id: Arc<AtomicI32>,
     // namespace, for multiplexing messages
     nsp: String,
     // Data send in the opening packet (commonly used as for auth)
@@ -61,6 +62,7 @@ impl RawClient {
             on,
             on_any,
             outstanding_acks: Arc::new(Mutex::new(Vec::new())),
+            next_ack_id: Arc::new(AtomicI32::new(0)),
             auth,
         })
     }
@@ -157,7 +159,7 @@ impl RawClient {
     /// server responded in a given time span. This message takes an event, which
     /// could either be one of the common events like "message" or "error" or a
     /// custom event like "foo", as well as a data parameter. But be careful,
-    /// in case you send a [`Payload::String`], the string needs to be valid JSON.
+    /// in case you send a plain `String`, it is sent as JSON when it parses as JSON.
     /// It's even recommended to use a library like serde_json to serialize the data properly.
     /// It also requires a timeout `Duration` in which the client needs to answer.
     /// If the ack is acked in the correct time span, the specified callback is
@@ -180,8 +182,6 @@ impl RawClient {
     ///     match message {
     ///         Payload::Text(values) => println!("{:#?}", values),
     ///         Payload::Binary(bytes) => println!("Received bytes: {:#?}", bytes),
-    ///         // This is deprecated, use Payload::Text instead
-    ///         Payload::String(str) => println!("{}", str),
     ///    }
     /// };
     ///
@@ -203,7 +203,7 @@ impl RawClient {
         E: Into<Event>,
         D: Into<Payload>,
     {
-        let id = rand::rng().random_range(0..999);
+        let id = crate::ack::next_ack_id(&self.next_ack_id);
         let socket_packet =
             Packet::new_from_payload(data.into(), event.into(), &self.nsp, Some(id))?;
 
@@ -449,16 +449,13 @@ mod test {
 
         let socket = ClientBuilder::new(url)
             .on("test", |msg, _| match msg {
-                #[allow(deprecated)]
-                Payload::String(str) => println!("Received string: {}", str),
                 Payload::Text(text) => println!("Received json: {:#?}", text),
                 Payload::Binary(bin) => println!("Received binary data: {:#?}", bin),
             })
             .connect()?;
 
         let payload = json!({"token": 123});
-        #[allow(deprecated)]
-        let result = socket.emit("test", Payload::String(payload.to_string()));
+        let result = socket.emit("test", payload.to_string());
 
         assert!(result.is_ok());
 

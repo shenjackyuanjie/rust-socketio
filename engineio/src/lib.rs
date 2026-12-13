@@ -114,14 +114,14 @@ pub use client::{Client, ClientBuilder};
 pub use error::Error;
 pub use packet::{Packet, PacketId};
 
-// Re-export TLS configurations. This is the same as the socket.io logic.
-// Needed in both crates so the compiler can know this is a re-export.
+/// 两套客户端构建器接受的 TLS 配置类型，随启用的 TLS 特性变化。
+///
+/// 在 `native-tls` 系列特性下是 `native_tls::TlsConnector`，在 `rustls` 系列特性下是
+/// `rustls::ClientConfig`。公开它，使用方（包括 bench 与 Socket.IO crate）才能直接命名该类型。
 #[cfg(all(feature = "_native-tls", not(feature = "_rustls-tls")))]
-#[doc(hidden)]
-pub(crate) use native_tls::TlsConnector as TlsConfig;
-#[doc(hidden)]
+pub use native_tls::TlsConnector as TlsConfig;
 #[cfg(feature = "_rustls-tls")]
-pub(crate) use rustls::ClientConfig as TlsConfig;
+pub use rustls::ClientConfig as TlsConfig;
 
 // Both native-tls and rustls is not supported at the same time
 #[cfg(not(feature = "_fallback-tls"))]

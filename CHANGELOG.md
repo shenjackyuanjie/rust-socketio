@@ -12,6 +12,7 @@ The format is based on [Keep a Changelog], and this project adheres to
 ## Overview
 
 * [unreleased](#unreleased)
+* [`0.8.0`](#080) - _2026.12.14_
 * [`0.7.0`](#070) - _2026.12.14_
 * [`0.6.0`](#060) - _2024.04.16_
 * [`0.5.0`](#050) - _2024.03.31_
@@ -36,6 +37,38 @@ The format is based on [Keep a Changelog], and this project adheres to
 * [`0.1.0`](#010) – _2021.01.05_
 
 ## _[Unreleased]_
+
+## <a name="080">[0.8.0] - _Shared protocol decisions and behaviour parity_ </a>
+
+_2026.12.14_
+
+### Breaking
+
+- Remove the deprecated `Payload::String` variant. `Payload::from(String)`/`From<&str>` already
+  produce `Payload::Text` and keep the "parse as JSON when possible" behaviour, so string payloads
+  still work; only the enum variant and its hand-written JSON encoding are gone.
+- Remove the `SocketBuilder`/`Socket` aliases deprecated since `0.3.0-alpha-2`; use
+  `ClientBuilder`/`RawClient`.
+- `rust_engineio::TlsConfig` is now a documented public re-export, and `rust_socketio::TlsConfig`
+  re-exports it, so both crates expose one name for the TLS configuration type.
+- `rust_socketio` re-exports the auto-reconnecting `Client` at the crate root.
+- The synchronous `Client` iterator now ends when the underlying Engine.IO connection closes.
+  Callers that relied on an endless `Err(StoppedEngineIoSocket)` loop have to handle the end of
+  the iterator instead; the internal poll thread exits instead of spinning.
+
+### Fixed
+
+- Async polling now reads a whole HTTP response body before decoding and re-reads the shared base
+  URL for every request, so chunked bodies and `set_base_url` behave like the blocking transport.
+- Sync and async attachment collection share one state machine: a connection that closes before
+  all attachments arrive now returns `IncompletePacket` in both, instead of panicking in async.
+- Sync ACK ids are allocated monotonically (like the async client) instead of `random_range(0..999)`,
+  which collided at ~71% probability with 50 outstanding requests; the `rand` dependency is gone.
+- Sync client no longer panics on an unexpected `Open`/`Pong` packet, and an invalid opening header
+  now surfaces as an error instead of an `unwrap` panic.
+- `Error::is_already_closed()` on both crates gives a typed check for a closed WebSocket instead of
+  matching on the `Display` text.
+- WebSocket frame conversion is shared between the async reader and the `Stream` impl.
 
 ## <a name="070">[0.7.0] - _Dependency refresh and leaner dependency tree_ </a>
 

@@ -3,7 +3,7 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use futures_util::{Stream, StreamExt};
 use http::HeaderMap;
-use reqwest::{Client, ClientBuilder, Response};
+use reqwest::{Client, ClientBuilder};
 use std::fmt::Debug;
 use std::{pin::Pin, sync::Arc};
 use tokio::sync::RwLock;
@@ -44,33 +44,28 @@ impl PollingTransport {
 
         let mut url = base_url;
         url.query_pairs_mut().append_pair("transport", "polling");
+        let base_url = Arc::new(RwLock::new(url));
 
         PollingTransport {
             client: client.clone(),
-            base_url: Arc::new(RwLock::new(url.clone())),
-            generator: StreamGenerator::new(Self::stream(url, client)),
-        }
-    }
-
-    fn send_request(url: Url, client: Client) -> impl Stream<Item = Result<Response>> {
-        try_stream! {
-            yield client
-                .get(crate::transport::with_cache_buster(url))
-                .send().await?
+            generator: StreamGenerator::new(Self::stream(Arc::clone(&base_url), client)),
+            base_url,
         }
     }
 
     fn stream(
-        url: Url,
+        base_url: Arc<RwLock<Url>>,
         client: Client,
     ) -> Pin<Box<dyn Stream<Item = Result<Bytes>> + 'static + Send>> {
         Box::pin(try_stream! {
             loop {
-                for await elem in Self::send_request(url.clone(), client.clone()) {
-                    for await bytes in elem?.bytes_stream() {
-                        yield bytes?;
-                    }
-                }
+                // 每次请求前取一次 URL 快照，`set_base_url` 之后 GET 才会用上新的 sid。
+                // 整篇响应读完后才交给解码器：HTTP 分块不是 Engine.IO 的报文边界。
+                let url = base_url.read().await.clone();
+                yield client
+                    .get(crate::transport::with_cache_buster(url))
+                    .send().await?
+                    .bytes().await?;
             }
         })
     }

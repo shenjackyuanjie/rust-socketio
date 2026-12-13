@@ -1,6 +1,6 @@
 [package]
 name = "rust_socketio"
-version = "0.7.0"
+version = "0.8.0"
 authors = ["Bastian Kersting <bastian@cmbt.de>"]
 edition = "2021"
 rust-version = "1.88"
@@ -15,11 +15,10 @@ license = "MIT"
 all-features = true
 
 [dependencies]
-rust_engineio = { version = "0.7.0", path = "../engineio", default-features = false }
+rust_engineio = { version = "0.8.0", path = "../engineio", default-features = false }
 base64 = "0.23.1"
 bytes = "1.12.2"
 backoff = "0.4"
-rand = "0.10.5"
 serde_json = "1.0.157"
 thiserror = "2.0.21"
 url = "2.5.9"
@@ -34,7 +33,7 @@ rustls = { version = "0.23.49", default-features = false, optional = true }
 [dev-dependencies]
 serial_test = "4.0.1"
 rustls-pemfile = "2.2.0"
-rust_engineio = { version = "0.7.0", path = "../engineio", default-features = false, features = ["_test"] }
+rust_engineio = { version = "0.8.0", path = "../engineio", default-features = false, features = ["_test"] }
 
 [dev-dependencies.tokio]
 version = "1.54.2"

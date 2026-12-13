@@ -7,6 +7,7 @@ use std::sync::{atomic::AtomicBool, Arc};
 use std::{fmt::Debug, sync::atomic::Ordering};
 
 use super::{event::Event, payload::Payload};
+use crate::attachment::{incomplete_attachment, AttachmentCollector};
 
 /// Handles communication in the `socket.io` protocol.
 #[derive(Clone, Debug)]
@@ -122,30 +123,15 @@ impl Socket {
 
         // Only handle attachments if there are any
         if socket_packet.attachment_count > 0 {
-            let mut attachments_left = socket_packet.attachment_count;
-            let mut attachments = Vec::new();
-            while attachments_left > 0 {
-                let next = self.engine_client.poll();
-                match next {
-                    Err(err) => return Err(err.into()),
-                    Ok(Some(packet)) => match packet.packet_id {
-                        EnginePacketId::MessageBinary | EnginePacketId::Message => {
-                            attachments.push(packet.data);
-                            attachments_left -= 1;
-                        }
-                        _ => {
-                            return Err(Error::InvalidAttachmentPacketType(
-                                packet.packet_id.into(),
-                            ));
-                        }
-                    },
-                    Ok(None) => {
-                        // Engineio closed before attachments completed.
-                        return Err(Error::IncompletePacket());
-                    }
-                }
+            let mut collector = AttachmentCollector::new(socket_packet.attachment_count);
+            while collector.wants_more() {
+                let next = self
+                    .engine_client
+                    .poll()?
+                    .ok_or_else(incomplete_attachment)?;
+                collector.push(next)?;
             }
-            socket_packet.attachments = Some(attachments);
+            collector.finish(&mut socket_packet);
         }
 
         Ok(socket_packet)

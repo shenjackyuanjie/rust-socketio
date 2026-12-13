@@ -58,6 +58,16 @@ pub enum Error {
 
 pub(crate) type Result<T> = std::result::Result<T, Error>;
 
+impl Error {
+    /// 底层 WebSocket 已经关闭时返回 `true`。
+    ///
+    /// 只认 `tungstenite` 的 `AlreadyClosed`，不把普通 I/O 错误或
+    /// `ConnectionClosed`（对端正常关闭）算进来。
+    pub fn is_already_closed(&self) -> bool {
+        matches!(self, Error::WebsocketError(TungsteniteError::AlreadyClosed))
+    }
+}
+
 impl<T> From<std::sync::PoisonError<T>> for Error {
     fn from(_: std::sync::PoisonError<T>) -> Self {
         Self::InvalidPoisonedLock()

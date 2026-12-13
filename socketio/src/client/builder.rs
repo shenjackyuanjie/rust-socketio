@@ -63,8 +63,6 @@ impl ClientBuilder {
     ///            match payload {
     ///                Payload::Text(values) => println!("Received: {:#?}", values),
     ///                Payload::Binary(bin_data) => println!("Received bytes: {:#?}", bin_data),
-    ///                // This payload type is deprecated, use Payload::Text instead
-    ///                Payload::String(str) => println!("Received: {}", str),
     ///            }
     /// };
     ///
@@ -159,8 +157,6 @@ impl ClientBuilder {
     ///            match payload {
     ///                Payload::Text(values) => println!("Received: {:#?}", values),
     ///                Payload::Binary(bin_data) => println!("Received bytes: {:#?}", bin_data),
-    ///                // This payload type is deprecated, use Payload::Text instead
-    ///                Payload::String(str) => println!("Received: {}", str),
     ///            }
     ///     })
     ///     .on("error", |err, _| eprintln!("Error: {:#?}", err))
@@ -188,8 +184,8 @@ impl ClientBuilder {
     /// let client = ClientBuilder::new("http://localhost:4200/")
     ///     .namespace("/admin")
     ///     .on_any(|event, payload, _client| {
-    ///         if let Payload::String(str) = payload {
-    ///           println!("{} {}", String::from(event), str);
+    ///         if let Payload::Text(values) = payload {
+    ///           println!("{} {:?}", String::from(event), values);
     ///         }
     ///     })
     ///     .connect();

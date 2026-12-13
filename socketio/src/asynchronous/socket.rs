@@ -1,4 +1,5 @@
 use super::generator::StreamGenerator;
+use crate::attachment::{incomplete_attachment, AttachmentCollector};
 use crate::{
     error::Result,
     packet::{Packet, PacketId},
@@ -135,27 +136,12 @@ impl Socket {
 
         // Only handle attachments if there are any
         if socket_packet.attachment_count > 0 {
-            let mut attachments_left = socket_packet.attachment_count;
-            let mut attachments = Vec::new();
-            while attachments_left > 0 {
-                // TODO: This is not nice! Find a different way to peek the next element while mapping the stream
-                let next = client.next().await.unwrap();
-                match next {
-                    Err(err) => return Err(err.into()),
-                    Ok(packet) => match packet.packet_id {
-                        EnginePacketId::MessageBinary | EnginePacketId::Message => {
-                            attachments.push(packet.data);
-                            attachments_left -= 1;
-                        }
-                        _ => {
-                            return Err(Error::InvalidAttachmentPacketType(
-                                packet.packet_id.into(),
-                            ));
-                        }
-                    },
-                }
+            let mut collector = AttachmentCollector::new(socket_packet.attachment_count);
+            while collector.wants_more() {
+                let next = client.next().await.ok_or_else(incomplete_attachment)??;
+                collector.push(next)?;
             }
-            socket_packet.attachments = Some(attachments);
+            collector.finish(&mut socket_packet);
         }
 
         Ok(socket_packet)

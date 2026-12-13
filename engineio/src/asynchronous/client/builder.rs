@@ -177,7 +177,7 @@ impl ClientBuilder {
         let transport = PollingTransport::new(
             self.url,
             self.tls_config,
-            self.headers.map(|v| v.try_into().unwrap()),
+            self.headers.map(TryInto::try_into).transpose()?,
         );
 
         // SAFETY: handshake function called previously.

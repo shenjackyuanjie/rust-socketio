@@ -1,10 +1,7 @@
 use std::{
     ops::DerefMut,
     pin::Pin,
-    sync::{
-        atomic::{AtomicI32, Ordering},
-        Arc,
-    },
+    sync::{atomic::AtomicI32, Arc},
 };
 
 use backoff::{backoff::Backoff, ExponentialBackoffBuilder};
@@ -342,7 +339,7 @@ impl Client {
     /// server responded in a given time span. This message takes an event, which
     /// could either be one of the common events like "message" or "error" or a
     /// custom event like "foo", as well as a data parameter. But be careful,
-    /// in case you send a [`Payload::String`], the string needs to be valid JSON.
+    /// in case you send a plain `String`, it is sent as JSON when it parses as JSON.
     /// It's even recommended to use a library like serde_json to serialize the data properly.
     /// It also requires a timeout `Duration` in which the client needs to answer.
     /// If the ack is acked in the correct time span, the specified callback is
@@ -373,7 +370,6 @@ impl Client {
     ///                 Payload::Text(values) => println!("{:#?}", values),
     ///                 Payload::Binary(bytes) => println!("Received bytes: {:#?}", bytes),
     ///                 // This is deprecated use Payload::Text instead
-    ///                 Payload::String(str) => println!("{}", str),
     ///             }
     ///         }.boxed()
     ///     };
@@ -401,7 +397,7 @@ impl Client {
         E: Into<Event>,
         D: Into<Payload>,
     {
-        let id = allocate_ack_id(&self.next_ack_id);
+        let id = crate::ack::next_ack_id(&self.next_ack_id);
         let socket_packet =
             Packet::new_from_payload(data.into(), event.into(), &self.nsp, Some(id))?;
 
@@ -597,17 +593,6 @@ impl Client {
     }
 }
 
-fn allocate_ack_id(next_ack_id: &AtomicI32) -> i32 {
-    // `fetch_update` 被改名为 `try_update`，但后者要到 Rust 1.95 才稳定；这里保持旧名字，
-    // 以免为一个改名把整个 crate 的最低 Rust 版本拉到 1.95。
-    #[allow(deprecated)]
-    next_ack_id
-        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
-            Some(if current == i32::MAX { 0 } else { current + 1 })
-        })
-        .unwrap_or(0)
-}
-
 fn take_ack(outstanding_acks: &mut Vec<Ack>, id: i32) -> Option<Ack> {
     outstanding_acks
         .iter()
@@ -656,7 +641,7 @@ mod test {
 
     use rust_engineio::test::tls_connector;
 
-    use super::{ack_is_live, allocate_ack_id, take_ack};
+    use super::{ack_is_live, take_ack};
 
     fn test_ack(id: i32, timeout: Duration, elapsed: Duration) -> Ack {
         Ack {
@@ -674,7 +659,9 @@ mod test {
         let mut tasks = Vec::with_capacity(ACK_COUNT);
         for _ in 0..ACK_COUNT {
             let next_ack_id = next_ack_id.clone();
-            tasks.push(tokio::spawn(async move { allocate_ack_id(&next_ack_id) }));
+            tasks.push(tokio::spawn(async move {
+                crate::ack::next_ack_id(&next_ack_id)
+            }));
         }
 
         let mut ids = std::collections::HashSet::with_capacity(ACK_COUNT);
@@ -718,8 +705,6 @@ mod test {
                 async {
                     match msg {
                         Payload::Text(values) => println!("Received json: {:#?}", values),
-                        #[allow(deprecated)]
-                        Payload::String(str) => println!("Received string: {}", str),
                         Payload::Binary(bin) => println!("Received binary data: {:#?}", bin),
                     }
                 }

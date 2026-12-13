@@ -30,7 +30,6 @@ use std::time::Duration;
 let callback = |payload: Payload, socket: RawClient| {
        match payload {
            Payload::Text(values) => println!("Received: {:#?}", values),
-           Payload::String(str) => println!("Received: {}", str),
            Payload::Binary(bin_data) => println!("Received bytes: {:#?}", bin_data),
        }
        socket.emit("test", json!({"got ack": true})).expect("Server unreachable")
@@ -120,7 +119,6 @@ async fn main() {
     let callback = |payload: Payload, socket: Client| {
         async move {
             match payload {
-                Payload::String(str) => println!("Received: {}", str),
                 Payload::Binary(bin_data) => println!("Received bytes: {:#?}", bin_data),
             }
             socket

@@ -85,7 +85,7 @@ impl Client {
     /// server responded in a given time span. This message takes an event, which
     /// could either be one of the common events like "message" or "error" or a
     /// custom event like "foo", as well as a data parameter. But be careful,
-    /// in case you send a [`Payload::String`], the string needs to be valid JSON.
+    /// in case you send a plain `String`, it is sent as JSON when it parses as JSON.
     /// It's even recommended to use a library like serde_json to serialize the data properly.
     /// It also requires a timeout `Duration` in which the client needs to answer.
     /// If the ack is acked in the correct time span, the specified callback is
@@ -108,8 +108,6 @@ impl Client {
     ///     match message {
     ///         Payload::Text(values) => println!("{:#?}", values),
     ///         Payload::Binary(bytes) => println!("Received bytes: {:#?}", bytes),
-    ///         // This is deprecated, use Payload::Text instead.
-    ///         Payload::String(str) => println!("{}", str),
     ///    }
     /// };
     ///
@@ -213,30 +211,31 @@ impl Client {
         let mut self_clone = self.clone();
         // Use thread to consume items in iterator in order to call callbacks
         std::thread::spawn(move || {
-            // tries to restart a poll cycle whenever a 'normal' error occurs,
-            // it just panics on network errors, in case the poll cycle returned
-            // `Result::Ok`, the server receives a close frame so it's safe to
-            // terminate
-            for packet in self_clone.iter() {
-                let should_reconnect = match packet {
-                    Err(Error::IncompleteResponseFromEngineIo(_)) => {
-                        //TODO: 0.3.X handle errors
-                        //TODO: logging error
-                        true
+            // 迭代器在底层连接关闭时正常结束，不再反复吐错；只有明确需要重连时才继续下一轮，
+            // 否则结束线程，避免断开后空转。
+            loop {
+                let mut should_reconnect = false;
+                for packet in self_clone.iter() {
+                    should_reconnect = match packet {
+                        Err(Error::IncompleteResponseFromEngineIo(_)) => true,
+                        Ok(Packet {
+                            packet_type: PacketId::Disconnect,
+                            ..
+                        }) => match self_clone.builder.lock() {
+                            Ok(builder) => builder.reconnect_on_disconnect,
+                            Err(_) => false,
+                        },
+                        _ => false,
+                    };
+                    if should_reconnect {
+                        break;
                     }
-                    Ok(Packet {
-                        packet_type: PacketId::Disconnect,
-                        ..
-                    }) => match self_clone.builder.lock() {
-                        Ok(builder) => builder.reconnect_on_disconnect,
-                        Err(_) => false,
-                    },
-                    _ => false,
-                };
-                if should_reconnect {
-                    let _ = self_clone.disconnect();
-                    let _ = self_clone.reconnect();
                 }
+                if !should_reconnect {
+                    break;
+                }
+                let _ = self_clone.disconnect();
+                let _ = self_clone.reconnect();
             }
         });
     }
@@ -255,9 +254,8 @@ impl Iterator for Iter {
             Ok(socket) => match socket.poll() {
                 Err(err) => Some(Err(err)),
                 Ok(Some(packet)) => Some(Ok(packet)),
-                // If the underlying engineIO connection is closed,
-                // throw an error so we know to reconnect
-                Ok(None) => Some(Err(Error::StoppedEngineIoSocket)),
+                // 底层 Engine.IO 连接已关闭：结束迭代，由调用方决定是否重连
+                Ok(None) => None,
             },
             Err(_) => {
                 // Lock is poisoned, our iterator is useless.

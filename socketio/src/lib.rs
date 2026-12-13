@@ -13,8 +13,6 @@
 //!        match payload {
 //!            Payload::Text(values) => println!("Received: {:#?}", values),
 //!            Payload::Binary(bin_data) => println!("Received bytes: {:#?}", bin_data),
-//!            // This variant is deprecated, use Payload::Text instead
-//!            Payload::String(str) => println!("Received: {}", str),
 //!        }
 //!        socket.emit("test", json!({"got ack": true})).expect("Server unreachable")
 //! };
@@ -112,7 +110,6 @@ async fn main() {
                 Payload::Text(values) => println!("Received: {:#?}", values),
                 Payload::Binary(bin_data) => println!("Received bytes: {:#?}", bin_data),
                 // This is deprecated use Payload::Text instead
-                Payload::String(str) => println!("Received: {}", str),
             }
             socket
                 .emit("test", json!({"got ack": true}))
@@ -166,6 +163,8 @@ async fn main() {
 #![warn(clippy::perf)]
 #![warn(clippy::correctness)]
 
+mod ack;
+mod attachment;
 /// Defines client only structs
 pub mod client;
 /// Deprecated import since 0.3.0-alpha-2, use Event in the crate root instead.
@@ -193,20 +192,12 @@ pub use error::Error;
 
 pub use {event::CloseReason, event::Event, payload::Payload};
 
-pub use client::{ClientBuilder, RawClient, TransportType};
+pub use client::{Client, ClientBuilder, RawClient, TransportType};
 
-// TODO: 0.4.0 remove
-#[deprecated(since = "0.3.0-alpha-2", note = "Socket renamed to Client")]
-pub use client::{ClientBuilder as SocketBuilder, RawClient as Socket};
-
-// Re-export TLS configurations. This is the same as the engine.io logic.
-// Needed here so it knows it's actually a re-import, not a new type.
-#[cfg(all(feature = "_native-tls", not(feature = "_rustls-tls")))]
-#[doc(hidden)]
-pub use native_tls::TlsConnector as TlsConfig;
-#[doc(hidden)]
-#[cfg(feature = "_rustls-tls")]
-pub use rustls::ClientConfig as TlsConfig;
+/// The TLS configuration type accepted by both client builders.
+///
+/// Re-exported from `rust_engineio` so the two crates always agree on one type.
+pub use rust_engineio::TlsConfig;
 
 // Both native-tls and rustls is not supported at the same time
 #[cfg(not(feature = "_fallback-tls"))]

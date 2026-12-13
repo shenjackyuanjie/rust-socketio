@@ -79,21 +79,30 @@ impl AsyncWebsocketGeneralTransport {
         Ok(())
     }
 
+    /// 把一帧 WebSocket 消息转成 Engine.IO 的字节流；控制帧直接忽略。
+    fn frame_bytes(message: Message) -> Result<Option<Bytes>> {
+        match message {
+            Message::Text(str) => Ok(Some(Bytes::from(str))),
+            Message::Binary(data) => {
+                let mut msg = BytesMut::with_capacity(data.len() + 1);
+                msg.put_u8(PacketId::Message as u8);
+                msg.put(data.as_ref());
+                Ok(Some(msg.freeze()))
+            }
+            _ => Ok(None),
+        }
+    }
+
     pub(crate) async fn poll_next(&self) -> Result<Option<Bytes>> {
         loop {
             let mut receiver = self.receiver.lock().await;
             let next = receiver.next().await;
             match next {
-                Some(Ok(Message::Text(str))) => return Ok(Some(Bytes::from(str))),
-                Some(Ok(Message::Binary(data))) => {
-                    let mut msg = BytesMut::with_capacity(data.len() + 1);
-                    msg.put_u8(PacketId::Message as u8);
-                    msg.put(data.as_ref());
-
-                    return Ok(Some(msg.freeze()));
+                Some(Ok(message)) => {
+                    if let Some(bytes) = Self::frame_bytes(message)? {
+                        return Ok(Some(bytes));
+                    }
                 }
-                // ignore packets other than text and binary
-                Some(Ok(_)) => (),
                 Some(Err(err)) => return Err(err.into()),
                 None => return Ok(None),
             }
@@ -113,16 +122,11 @@ impl Stream for AsyncWebsocketGeneralTransport {
             let next = ready!(lock.poll_next_unpin(cx));
 
             match next {
-                Some(Ok(Message::Text(str))) => return Poll::Ready(Some(Ok(Bytes::from(str)))),
-                Some(Ok(Message::Binary(data))) => {
-                    let mut msg = BytesMut::with_capacity(data.len() + 1);
-                    msg.put_u8(PacketId::Message as u8);
-                    msg.put(data.as_ref());
-
-                    return Poll::Ready(Some(Ok(msg.freeze())));
+                Some(Ok(message)) => {
+                    if let Some(bytes) = Self::frame_bytes(message).transpose() {
+                        return Poll::Ready(Some(bytes));
+                    }
                 }
-                // ignore packets other than text and binary
-                Some(Ok(_)) => (),
                 Some(Err(err)) => return Poll::Ready(Some(Err(err.into()))),
                 None => return Poll::Ready(None),
             }
