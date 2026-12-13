@@ -1,7 +1,6 @@
 use async_stream::try_stream;
 use async_trait::async_trait;
-use base64::{engine::general_purpose, Engine as _};
-use bytes::{BufMut, Bytes, BytesMut};
+use bytes::Bytes;
 use futures_util::{Stream, StreamExt};
 use http::HeaderMap;
 use reqwest::{Client, ClientBuilder, Response};
@@ -53,18 +52,10 @@ impl PollingTransport {
         }
     }
 
-    fn address(mut url: Url) -> Result<Url> {
-        url.query_pairs_mut()
-            .append_pair("t", &crate::cache_buster());
-        Ok(url)
-    }
-
     fn send_request(url: Url, client: Client) -> impl Stream<Item = Result<Response>> {
         try_stream! {
-            let address = Self::address(url);
-
             yield client
-                .get(address?)
+                .get(crate::transport::with_cache_buster(url))
                 .send().await?
         }
     }
@@ -100,14 +91,8 @@ impl Stream for PollingTransport {
 impl AsyncTransport for PollingTransport {
     async fn emit(&self, data: Bytes, is_binary_att: bool) -> Result<()> {
         let data_to_send = if is_binary_att {
-            // the binary attachment gets `base64` encoded
-            let mut packet_bytes = BytesMut::with_capacity(data.len() + 1);
-            packet_bytes.put_u8(b'b');
-
-            let encoded_data = general_purpose::STANDARD.encode(data);
-            packet_bytes.put(encoded_data.as_bytes());
-
-            packet_bytes.freeze()
+            // 二进制附件按 Engine.IO 的 `b` + base64 形式编码，复用 `Packet` 的既有实现
+            Bytes::from(crate::Packet::new(crate::PacketId::MessageBinary, data))
         } else {
             data
         };

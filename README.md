@@ -29,6 +29,7 @@ use std::time::Duration;
 // socket to communicate with the server
 let callback = |payload: Payload, socket: RawClient| {
        match payload {
+           Payload::Text(values) => println!("Received: {:#?}", values),
            Payload::String(str) => println!("Received: {}", str),
            Payload::Binary(bin_data) => println!("Received bytes: {:#?}", bin_data),
        }

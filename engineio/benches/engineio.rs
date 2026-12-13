@@ -1,9 +1,5 @@
 use criterion::{criterion_group, criterion_main};
-use native_tls::Certificate;
-use native_tls::TlsConnector;
 use rust_engineio::error::Error;
-use std::fs::File;
-use std::io::Read;
 use url::Url;
 
 pub use criterion_wrappers::*;
@@ -24,19 +20,38 @@ pub mod util {
         Ok(Url::parse(&url)?)
     }
 
-    pub fn tls_connector() -> Result<TlsConnector, Error> {
+    fn cert_bytes() -> Result<Vec<u8>, Error> {
         let cert_path = "../".to_owned()
             + &std::env::var("CA_CERT_PATH").unwrap_or_else(|_| "ci/cert/ca.crt".to_owned());
-        let mut cert_file = File::open(cert_path)?;
-        let mut buf = vec![];
-        cert_file.read_to_end(&mut buf)?;
-        let cert: Certificate = Certificate::from_pem(&buf[..]).unwrap();
-        Ok(TlsConnector::builder()
+        Ok(std::fs::read(cert_path)?)
+    }
+
+    #[cfg(not(feature = "_rustls-tls"))]
+    pub fn tls_connector() -> Result<native_tls::TlsConnector, Error> {
+        let cert = native_tls::Certificate::from_pem(&cert_bytes()?).unwrap();
+        Ok(native_tls::TlsConnector::builder()
             // ONLY USE FOR TESTING!
             .danger_accept_invalid_hostnames(true)
             .add_root_certificate(cert)
             .build()
             .unwrap())
+    }
+
+    #[cfg(feature = "_rustls-tls")]
+    pub fn tls_connector() -> Result<rustls::ClientConfig, Error> {
+        let mut root_store = rustls::RootCertStore::empty();
+        for cert in rustls_pemfile::certs(&mut cert_bytes()?.as_slice()) {
+            root_store
+                .add(cert.expect("Invalid PEM cert"))
+                .expect("Failed to add cert to store");
+        }
+        // 与库里的测试辅助保持一致：走进程默认 CryptoProvider，不在这里固定后端。
+        #[allow(deprecated)]
+        let mut config = rustls::ClientConfig::builder()
+            .with_root_certificates(root_store)
+            .with_no_client_auth();
+        config.enable_sni = false;
+        Ok(config)
     }
 }
 
@@ -199,7 +214,6 @@ mod criterion_wrappers {
 }
 
 /// async benches
-
 #[cfg(feature = "async")]
 pub mod tests {
     use bytes::Bytes;

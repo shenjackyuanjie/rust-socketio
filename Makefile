@@ -7,7 +7,7 @@ keys:
 	@./ci/keygen.sh node-engine-io-secure 127.0.0.1
 
 test-fast: keys
-	@cargo test --verbose --package rust_socketio --lib -- engineio::packet && cargo test --verbose --package rust_socketio --lib -- socketio::packet
+	@cargo test --verbose -p rust_engineio -p rust_socketio --lib -- packet::
 
 run-test-servers:
 	cd ci && docker build -t test_suite:latest . && cd ..

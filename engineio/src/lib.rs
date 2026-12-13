@@ -54,6 +54,7 @@
 //! ## Async version
 //!
 //! The crate also ships with an asynchronous version that can be enabled with a feature flag.
+//! It is enabled by default; disable default features if only the blocking client is needed.
 //! The async version implements the same features mentioned above.
 //! The asynchronous version has a similar API, just with async functions. Currently the futures
 //! can only be executed with [`tokio`](https://tokio.rs). In the first benchmarks the async version
@@ -61,7 +62,7 @@
 //! To make use of the async version, import the crate as follows:
 //! ```toml
 //! [dependencies]
-//! rust-engineio = { version = "0.7", features = ["async"] }
+//! rust_engineio = "0.7"
 //! ```
 //!
 #![allow(clippy::rc_buffer)]
@@ -85,7 +86,7 @@ pub mod client;
 /// Generic header map
 pub mod header;
 pub mod packet;
-pub(self) mod socket;
+mod socket;
 pub mod transport;
 pub mod transports;
 

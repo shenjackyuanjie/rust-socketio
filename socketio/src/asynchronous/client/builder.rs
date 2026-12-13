@@ -344,16 +344,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// }
     /// ```
     pub fn opening_header<T: Into<HeaderValue>, K: Into<String>>(mut self, key: K, val: T) -> Self {
-        match self.opening_headers {
-            Some(ref mut map) => {
-                map.insert(key.into(), val.into());
-            }
-            None => {
-                let mut map = HeaderMap::default();
-                map.insert(key.into(), val.into());
-                self.opening_headers = Some(map);
-            }
-        }
+        self.opening_headers
+            .get_or_insert_default()
+            .insert(key.into(), val.into());
         self
     }
 

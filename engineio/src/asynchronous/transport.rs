@@ -25,10 +25,8 @@ pub trait AsyncTransport: Stream<Item = Result<Bytes>> + Unpin {
     where
         Self: Sized,
     {
-        let mut url = self.base_url().await?;
-        url.query_pairs_mut()
-            .append_pair("t", &crate::cache_buster());
-        Ok(url)
+        let url = self.base_url().await?;
+        Ok(crate::transport::with_cache_buster(url))
     }
 }
 

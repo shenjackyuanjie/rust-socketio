@@ -58,7 +58,7 @@ impl<T> From<std::sync::PoisonError<T>> for Error {
 
 impl From<Error> for std::io::Error {
     fn from(err: Error) -> std::io::Error {
-        std::io::Error::new(std::io::ErrorKind::Other, err)
+        std::io::Error::other(err)
     }
 }
 
@@ -72,11 +72,16 @@ mod tests {
     #[test]
     fn test_error_conversion() {
         let mutex = Mutex::new(0);
-        let _error = Error::from(PoisonError::new(mutex.lock()));
-        assert!(matches!(Error::InvalidPoisonedLock(), _error));
+        let poisoned = Error::from(PoisonError::new(mutex.lock()));
+        assert!(matches!(poisoned, Error::InvalidPoisonedLock()));
 
-        let _io_error = std::io::Error::from(Error::IncompletePacket());
-        let _error = std::io::Error::new(std::io::ErrorKind::Other, Error::IncompletePacket());
-        assert!(matches!(_io_error, _error));
+        let io_error = std::io::Error::from(Error::IncompletePacket());
+        assert_eq!(io_error.kind(), std::io::ErrorKind::Other);
+        assert!(matches!(
+            io_error
+                .get_ref()
+                .and_then(|error| error.downcast_ref::<Error>()),
+            Some(Error::IncompletePacket())
+        ));
     }
 }

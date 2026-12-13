@@ -23,10 +23,7 @@ pub trait Transport {
 
     /// Full query address
     fn address(&self) -> Result<Url> {
-        let mut url = self.base_url()?;
-        url.query_pairs_mut()
-            .append_pair("t", &crate::cache_buster());
-        Ok(url)
+        self.base_url().map(with_cache_buster)
     }
 }
 
@@ -63,6 +60,13 @@ impl TransportType {
             TransportType::WebsocketSecure(transport) => transport,
         }
     }
+}
+
+/// 给 URL 追加 Engine.IO 的 `t` 查询参数，避免请求被中间层缓存复用。
+pub(crate) fn with_cache_buster(mut url: Url) -> Url {
+    url.query_pairs_mut()
+        .append_pair("t", &crate::cache_buster());
+    url
 }
 
 impl std::fmt::Debug for dyn Transport {

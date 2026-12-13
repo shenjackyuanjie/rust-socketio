@@ -75,7 +75,7 @@ impl ReconnectSettings {
         val: T,
     ) -> &mut Self {
         self.headers
-            .get_or_insert_with(|| HeaderMap::default())
+            .get_or_insert_default()
             .insert(key.into(), val.into());
         self
     }
@@ -479,7 +479,7 @@ impl Client {
         };
 
         if let Some(attachments) = &packet.attachments {
-            if let Some(binary_payload) = attachments.get(0) {
+            if let Some(binary_payload) = attachments.first() {
                 self.callback(&event, Payload::Binary(binary_payload.to_owned()))
                     .await?;
             }
