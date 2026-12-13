@@ -132,7 +132,13 @@ impl ClientBuilder {
             .map_err(|_| Error::OpenTimeout())?
             .ok_or(Error::IncompletePacket())??;
 
-        let handshake: HandshakePacket = Packet::try_from(first)?.try_into()?;
+        // 同理，握手响应按传输规则解首包，而不是把整段当 JSON。
+        let handshake: HandshakePacket = transport
+            .decode(first)?
+            .into_iter()
+            .next()
+            .ok_or(Error::IncompletePacket())?
+            .try_into()?;
 
         // update the base_url with the new sid
         url.query_pairs_mut().append_pair("sid", &handshake.sid[..]);

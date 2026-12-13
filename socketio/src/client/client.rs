@@ -4,7 +4,11 @@ use std::{
 };
 
 use super::{ClientBuilder, RawClient};
-use crate::{error::Result, packet::Packet};
+use crate::{
+    error::Result,
+    packet::{Packet, PacketId},
+    Error,
+};
 pub(crate) use crate::{event::CloseReason, event::Event, payload::Payload};
 use backoff::ExponentialBackoff;
 use backoff::{backoff::Backoff, ExponentialBackoffBuilder};
@@ -159,6 +163,8 @@ impl Client {
         client.disconnect()
     }
 
+    /// 重连直到换上新连接；未开启重连、次数用完或退避耗尽都返回错误，
+    /// 让调用方结束而不是拿旧 client 继续空转。
     fn reconnect(&mut self) -> Result<()> {
         let mut reconnect_attempts = 0;
         let (reconnect, max_reconnect_attempts) = {
@@ -166,26 +172,28 @@ impl Client {
             (builder.reconnect, builder.max_reconnect_attempts)
         };
 
-        if reconnect {
-            loop {
-                if let Some(max_reconnect_attempts) = max_reconnect_attempts {
-                    reconnect_attempts += 1;
-                    if reconnect_attempts > max_reconnect_attempts {
-                        break;
-                    }
-                }
-
-                if let Some(backoff) = self.backoff.next_backoff() {
-                    std::thread::sleep(backoff);
-                }
-
-                if self.do_reconnect().is_ok() {
-                    break;
-                }
-            }
+        if !reconnect {
+            return Err(Error::ReconnectFailed());
         }
 
-        Ok(())
+        loop {
+            if let Some(max_reconnect_attempts) = max_reconnect_attempts {
+                reconnect_attempts += 1;
+                if reconnect_attempts > max_reconnect_attempts {
+                    return Err(Error::ReconnectFailed());
+                }
+            }
+
+            // 退避耗尽（总时长到上限）时也停下，别再紧密循环重试。
+            match self.backoff.next_backoff() {
+                Some(backoff) => std::thread::sleep(backoff),
+                None => return Err(Error::ReconnectFailed()),
+            }
+
+            if self.do_reconnect().is_ok() {
+                return Ok(());
+            }
+        }
     }
 
     fn do_reconnect(&self) -> Result<()> {
@@ -203,12 +211,19 @@ impl Client {
         }
     }
 
-    /// 本次连接结束的原因；连接还在跑时返回 \`None\`。
+    /// 本次连接结束的原因；连接还在跑时返回 `None`。
     fn close_reason(&self) -> Option<CloseReason> {
         self.client
             .read()
             .ok()
             .and_then(|client| client.close_reason())
+    }
+
+    /// 丢弃当前连接的待确认 ACK（连接已经结束，回调不会再被调用）。
+    fn clear_acks(&self) {
+        if let Ok(client) = self.client.read() {
+            client.clear_acks();
+        }
     }
 
     fn reconnect_enabled(&self) -> bool {
@@ -231,9 +246,15 @@ impl Client {
         std::thread::spawn(move || loop {
             // 驱动一次连接的全部回调，直到连接结束。
             for item in self_clone.iter() {
-                if item.is_err() {
+                match item {
+                    // 服务端断开本命名空间后不必再消费这条连接，原因已经记好。
+                    Ok(Packet {
+                        packet_type: PacketId::Disconnect,
+                        ..
+                    }) => break,
                     // 底层已经报错，连接不可再用，交给下面的原因判定处理。
-                    break;
+                    Err(_) => break,
+                    Ok(_) => {}
                 }
             }
 
@@ -248,10 +269,13 @@ impl Client {
                 None => false,
             };
 
+            // 无论重连成功与否，旧连接的 ACK 都不再有效；彻底收尾时一并摘掉。
             if !should_reconnect {
+                self_clone.clear_acks();
                 break;
             }
             if self_clone.reconnect().is_err() {
+                self_clone.clear_acks();
                 break;
             }
         });

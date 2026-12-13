@@ -148,12 +148,13 @@ impl Client {
 
         let socket = builder.inner_create().await?;
 
-        // 旧连接上还没等到响应的 ACK 不会再回来，清掉免得跨重连越积越多。
-        self.outstanding_acks.write().await.clear();
-
         // New inner socket that can be connected
         let mut client_socket = self.socket.write().await;
         *client_socket = socket;
+
+        // 换代与清表都在 socket 写锁内完成：旧连接上没等到响应的 ACK 不会再回来，
+        // 而 `emit_with_ack` 是在 socket 读锁内登记并发送的，两边不会交错。
+        self.outstanding_acks.write().await.clear();
 
         // Now that we have replaced `self.socket`, we drop the write lock
         // because the `connect` method we call below will need to use it
@@ -215,6 +216,7 @@ impl Client {
                         .with_initial_interval(Duration::from_millis(reconnect_delay_min))
                         .with_max_interval(Duration::from_millis(reconnect_delay_max))
                         .build();
+                    let mut reconnected = false;
 
                     loop {
                         if let Some(max_reconnect_attempts) = max_reconnect_attempts {
@@ -227,19 +229,31 @@ impl Client {
                         match client_clone.reconnect().await {
                             Ok(_) => {
                                 trace!("Reconnected after {reconnect_attempts} attempts");
+                                reconnected = true;
                                 break;
                             }
                             Err(e) => {
                                 trace!("Failed to reconnect: {e:?}");
-                                if let Some(delay) = backoff.next_backoff() {
-                                    let delay_ms = delay.as_millis();
-                                    trace!("Waiting for {delay_ms}ms before reconnecting");
-                                    sleep(delay).await;
+                                match backoff.next_backoff() {
+                                    Some(delay) => {
+                                        let delay_ms = delay.as_millis();
+                                        trace!("Waiting for {delay_ms}ms before reconnecting");
+                                        sleep(delay).await;
+                                    }
+                                    // 退避预算用完：再试就是紧密循环，直接收尾。
+                                    None => break,
                                 }
                             }
                         }
                     }
+
+                    if !reconnected {
+                        // 这条连接就此结束，摘掉待确认的 ACK，免得回调闭包和 client 互相持有。
+                        client_clone.outstanding_acks.write().await.clear();
+                        break;
+                    }
                 } else {
+                    client_clone.outstanding_acks.write().await.clear();
                     break;
                 }
             }
@@ -411,14 +425,19 @@ impl Client {
             callback: Callback::<DynAsyncCallback>::new(callback),
         };
 
-        // 顺手清掉已超时的条目，别让表随着未响应的请求一直涨。
-        let mut outstanding_acks = self.outstanding_acks.write().await;
-        crate::ack::prune_expired(&mut outstanding_acks);
-        outstanding_acks.push(ack);
-        drop(outstanding_acks);
+        // 登记与发送必须在同一把 socket 读锁内完成，锁序统一为 socket → ACK 表：
+        // 否则这边刚登记，重连线程可能先清表再换上新连接，请求在新连接上发出去
+        // 却永远等不到回调。
+        let socket = self.socket.read().await;
+        {
+            // 顺手清掉已超时的条目，别让表随着未响应的请求一直涨。
+            let mut outstanding_acks = self.outstanding_acks.write().await;
+            crate::ack::prune_expired(&mut *outstanding_acks);
+            outstanding_acks.push(ack);
+        }
 
         // 请求没发出去就不会有响应，立刻把这条摘掉，否则它会一直占着表。
-        if let Err(err) = self.socket.read().await.send(socket_packet).await {
+        if let Err(err) = socket.send(socket_packet).await {
             self.outstanding_acks
                 .write()
                 .await

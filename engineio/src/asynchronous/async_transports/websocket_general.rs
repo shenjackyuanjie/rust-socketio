@@ -38,6 +38,13 @@ impl AsyncWebsocketGeneralTransport {
     /// Sends probe packet to ensure connection is valid, then sends upgrade
     /// request
     pub(crate) async fn upgrade(&self) -> Result<()> {
+        // 整段升级（等锁、两次写、读 probe 回执）共用一个期限，任一步卡住都要能退出。
+        tokio::time::timeout(crate::DEFAULT_CONNECT_TIMEOUT, self.upgrade_probe())
+            .await
+            .map_err(|_| Error::OpenTimeout())?
+    }
+
+    async fn upgrade_probe(&self) -> Result<()> {
         let mut receiver = self.receiver.lock().await;
         let mut sender = self.sender.lock().await;
 
@@ -47,9 +54,9 @@ impl AsyncWebsocketGeneralTransport {
             ))?))
             .await?;
 
-        let msg = tokio::time::timeout(crate::DEFAULT_CONNECT_TIMEOUT, receiver.next())
+        let msg = receiver
+            .next()
             .await
-            .map_err(|_| Error::OpenTimeout())?
             .ok_or(Error::IllegalWebsocketUpgrade())??;
 
         if msg.into_data() != Bytes::from(Packet::new(PacketId::Pong, Bytes::from("probe"))) {
@@ -85,7 +92,7 @@ impl AsyncWebsocketGeneralTransport {
             Message::Text(str) => Ok(Some(Bytes::from(str))),
             Message::Binary(data) => {
                 let mut msg = BytesMut::with_capacity(data.len() + 1);
-                // 补上 Engine.IO 的 message 前缀，让整帧能被 \`Packet::try_from\` 直接解析。
+                // 补上 Engine.IO 的 message 前缀，让整帧能被 `Packet::try_from` 直接解析。
                 msg.put_u8(u8::from(PacketId::Message) + b'0');
                 msg.put(data.as_ref());
                 Ok(Some(msg.freeze()))

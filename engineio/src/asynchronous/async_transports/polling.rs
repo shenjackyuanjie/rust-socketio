@@ -92,14 +92,18 @@ impl AsyncTransport for PollingTransport {
             data
         };
 
-        let status = self
-            .client
-            .post(self.address().await?)
-            .body(data_to_send)
-            .send()
-            .await?
-            .status()
-            .as_u16();
+        // 没有期限时，服务端接了请求却不回包会让 `connect()`/`emit()` 一直挂着。
+        let status = tokio::time::timeout(
+            crate::DEFAULT_CONNECT_TIMEOUT,
+            self.client
+                .post(self.address().await?)
+                .body(data_to_send)
+                .send(),
+        )
+        .await
+        .map_err(|_| Error::OpenTimeout())??
+        .status()
+        .as_u16();
 
         if status != 200 {
             let error = Error::IncompleteHttp(status);

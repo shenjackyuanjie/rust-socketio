@@ -1,6 +1,6 @@
 use super::transports::{PollingTransport, WebsocketSecureTransport, WebsocketTransport};
 use crate::error::Result;
-use crate::packet::{Packet, Payload};
+use crate::packet::Packet;
 use bytes::Bytes;
 use std::time::Duration;
 use url::Url;
@@ -25,6 +25,16 @@ pub trait Transport {
     /// Full query address
     fn address(&self) -> Result<Url> {
         self.base_url().map(with_cache_buster)
+    }
+
+    /// 把一帧传输数据解成 packet 列表。
+    ///
+    /// 默认按 polling 的批次规则拆 `\x1e`；websocket 一帧就是一个 packet，
+    /// 必须覆盖成单包解析，否则二进制内容里的分隔符会被当成分帧。
+    fn decode(&self, data: Bytes) -> Result<Vec<Packet>> {
+        Ok(crate::packet::Payload::decode(data, true)?
+            .into_iter()
+            .collect())
     }
 }
 
@@ -62,11 +72,9 @@ impl TransportType {
         }
     }
 
-    /// 把一帧传输数据解成 packet 列表。
-    ///
-    /// polling 的响应体是 \`\x1e\` 分隔的批次，websocket 的一帧就是一个 packet。
+    /// 把一帧传输数据解成 packet 列表，规则由具体传输决定。
     pub(crate) fn decode(&self, data: Bytes) -> Result<Vec<Packet>> {
-        Payload::decode(data, matches!(self, TransportType::Polling(_)))
+        self.as_transport().decode(data)
     }
 }
 

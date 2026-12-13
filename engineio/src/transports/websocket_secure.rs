@@ -74,6 +74,11 @@ impl Transport for WebsocketSecureTransport {
         self.runtime
             .block_on(async { self.inner.set_base_url(url).await })
     }
+
+    /// WebSocket 一帧就是一个 Engine.IO packet，二进制内容里的 `\x1e` 是数据。
+    fn decode(&self, data: Bytes) -> Result<Vec<crate::Packet>> {
+        crate::packet::Payload::decode(data, false)
+    }
 }
 
 impl std::fmt::Debug for WebsocketSecureTransport {

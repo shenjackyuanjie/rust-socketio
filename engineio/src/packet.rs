@@ -164,12 +164,15 @@ impl Payload {
 
     /// 把一帧传输数据解成 packet 列表。
     ///
-    /// \`batched\` 为真时按 \`SEPARATOR\` 拆开：polling 的一次响应体是 \`packet\` 批次。
-    /// 为假时整帧就是一个 packet：websocket 一帧一个包，二进制帧内容里出现 \`0x1e\`
+    /// `batched` 为真时按 `SEPARATOR` 拆开：polling 的一次响应体是 `packet` 批次。
+    /// 为假时整帧就是一个 packet：websocket 一帧一个包，二进制帧内容里出现 `0x1e`
     /// 是合法数据，不能当分隔符，否则附件会被静默截断。
     pub(crate) fn decode(data: Bytes, batched: bool) -> Result<Vec<Packet>> {
         if batched {
             Ok(Payload::try_from(data)?.into_iter().collect())
+        } else if data.as_ref() == b"4" {
+            // WebSocket 上零长度消息（例如空附件）就是一帧只有包头。
+            Ok(vec![Packet::new(PacketId::Message, Bytes::new())])
         } else {
             Ok(vec![Packet::try_from(data)?])
         }

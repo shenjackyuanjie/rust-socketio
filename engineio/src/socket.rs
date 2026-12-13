@@ -12,11 +12,6 @@ use std::{
     time::Instant,
 };
 
-/// The default maximum ping timeout as calculated from the pingInterval and pingTimeout.
-/// See https://socket.io/docs/v4/server-options/#pinginterval and
-/// https://socket.io/docs/v4/server-options/#pingtimeout
-pub const DEFAULT_MAX_POLL_TIMEOUT: Duration = Duration::from_secs(45);
-
 /// An `engine.io` socket which manages a connection with the server and allows
 /// it to register common callbacks.
 #[derive(Clone)]

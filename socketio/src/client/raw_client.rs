@@ -160,14 +160,16 @@ impl RawClient {
     ///
     /// ```
     pub fn disconnect(&self) -> Result<()> {
+        // 先把"用户主动断开"记下来：之后的底层关闭会报传输断开，
+        // 若让它先记上，自动重连就会把主动断开又接回去。
+        self.notify_close(CloseReason::IOClientDisconnect);
+
         let disconnect_packet =
             Packet::new(PacketId::Disconnect, self.nsp.clone(), None, None, 0, None);
 
         // TODO: logging
         let _ = self.socket.send(disconnect_packet);
-        let result = self.socket.disconnect();
-        self.notify_close(CloseReason::IOClientDisconnect);
-        result
+        self.socket.disconnect()
     }
 
     /// Sends a message to the server but `alloc`s an `ack` to check whether the
@@ -229,14 +231,20 @@ impl RawClient {
             callback: Callback::<SocketCallback>::new(callback),
         };
 
-        // 顺手清掉已超时的条目，别让表随着未响应的请求一直涨。
-        let mut outstanding_acks = self.outstanding_acks.lock()?;
-        crate::ack::prune_expired(&mut *outstanding_acks);
-        outstanding_acks.push(ack);
+        // 只在这段里持锁：顺手清掉已超时的条目，再登记本次请求。
+        {
+            let mut outstanding_acks = self.outstanding_acks.lock()?;
+            crate::ack::prune_expired(&mut *outstanding_acks);
+            outstanding_acks.push(ack);
+        }
 
-        // 请求没发出去就不会有响应，立刻把这条摘掉，否则它会一直占着表。
+        // 发送是阻塞调用，别握着 ACK 表：否则同一时刻到达的其它响应会被
+        // 堵在这里，等到取锁时已经过期。
         if let Err(err) = self.socket.send(socket_packet) {
-            outstanding_acks.retain(|ack| ack.id != id);
+            // 请求没发出去就不会有响应，立刻把这条摘掉。
+            if let Ok(mut outstanding_acks) = self.outstanding_acks.lock() {
+                outstanding_acks.retain(|ack| ack.id != id);
+            }
             return Err(err);
         }
         Ok(())
@@ -246,8 +254,10 @@ impl RawClient {
         loop {
             match self.socket.poll() {
                 Err(err) => {
-                    // 连底下的 Engine.IO 都报错了，连接同样算传输层结束。
-                    self.notify_close(CloseReason::TransportClose);
+                    // 只有引擎层失败才算传输关闭；解码/协议错误不该触发自动重连。
+                    if matches!(err, Error::IncompleteResponseFromEngineIo(_)) {
+                        self.notify_close(CloseReason::TransportClose);
+                    }
                     self.callback(&Event::Error, err.to_string())?;
                     return Err(err);
                 }
@@ -289,7 +299,15 @@ impl RawClient {
         }
     }
 
-    /// 返回本次连接的结束原因；连接还在跑时返回 \`None\`。
+    /// 连接彻底结束时摘掉待确认的 ACK：这些回调再也不会被调用，
+    /// 留着还会让回调闭包与 client 互相持有而无法释放。
+    pub(crate) fn clear_acks(&self) {
+        if let Ok(mut outstanding_acks) = self.outstanding_acks.lock() {
+            outstanding_acks.clear();
+        }
+    }
+
+    /// 返回本次连接的结束原因；连接还在跑时返回 `None`。
     pub(crate) fn close_reason(&self) -> Option<CloseReason> {
         self.close_reason.lock().ok().and_then(|slot| slot.clone())
     }

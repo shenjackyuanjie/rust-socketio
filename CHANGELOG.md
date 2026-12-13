@@ -52,13 +52,33 @@ The format is based on [Keep a Changelog], and this project adheres to
   `transport close` follows `reconnect`. Before, a transport failure was detected only through
   `IncompleteResponseFromEngineIo` and every restart closed the old connection with
   `IOClientDisconnect`, losing the real reason.
-- Opening a connection is bounded by `rust_engineio::DEFAULT_CONNECT_TIMEOUT` (15s): the TCP/TLS
-  handshake, the async Engine.IO handshake read and the WebSocket upgrade probe all fail with
-  `Error::OpenTimeout` instead of waiting forever on a server that never answers.
+- Opening a connection is bounded by `rust_engineio::DEFAULT_CONNECT_TIMEOUT` (15s per step): the
+  TCP/TLS handshake, the async Engine.IO handshake read, the WebSocket upgrade (probe write, reply
+  and upgrade write together) and the polling `POST` all fail with `Error::OpenTimeout` instead of
+  waiting forever on a server that never answers. The blocking handshake uses the same limit instead
+  of the old 45s poll timeout.
+- The handshake now decodes the first packet with the transport's own framing rule and rejects a
+  first packet that is not `Open`. Decoding the whole polling body as one JSON document failed with
+  a trailing-data error whenever the server batched another packet with the handshake.
+- A zero-length WebSocket binary frame maps to an empty `Message` packet instead of being rejected as
+  an incomplete packet, and the async packet stream skips empty responses the way the blocking
+  client already did.
+- The synchronous reconnect decision no longer loses the manual-stop intent: `RawClient::disconnect`
+  records `io client disconnect` before touching the network, a `Disconnect` packet for this
+  namespace ends the current poll round, parse errors no longer count as a transport close, and a
+  reconnect that is disabled, out of attempts or out of backoff budget returns `ReconnectFailed`
+  instead of letting the poll thread spin on the old client. The async driver stops the same way
+  when its reconnect loop gives up.
 - Outstanding ACKs are reclaimed in both clients: an ACK whose `emit` failed is removed right away,
   expired entries are pruned whenever the table is touched (previously they stayed until the same id
-  was acked), and the async client clears its table on reconnect so callbacks are not inherited by
-  the next connection.
+  was acked), and the table is dropped when the connection ends (replaced connection, manual stop,
+  or a reconnect loop that gave up) so callbacks are neither inherited by the next connection nor
+  kept alive through the closure they capture. Registering and sending an ACK now happen under the
+  same socket lock generation (lock order `socket -> acks`), and the blocking client no longer holds
+  the ACK table across the blocking send.
+- Ack expiry is still judged when the response is handled, not when it arrived: a response that was
+  in flight may be ignored, and an expired entry is reclaimed lazily instead of through a timer. The
+  official client fires an error callback from a timer instead; this crate stays silent, as before.
 
 ## <a name="080">[0.8.0] - _Shared protocol decisions and behaviour parity_ </a>
 

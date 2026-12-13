@@ -85,6 +85,11 @@ impl AsyncTransport for WebsocketTransport {
         *self.base_url.write().await = url;
         Ok(())
     }
+
+    /// WebSocket 一帧就是一个 Engine.IO packet，二进制内容里的 `\x1e` 是数据。
+    fn decode(&self, data: Bytes) -> Result<Vec<crate::Packet>> {
+        crate::packet::Payload::decode(data, false)
+    }
 }
 
 impl Stream for WebsocketTransport {

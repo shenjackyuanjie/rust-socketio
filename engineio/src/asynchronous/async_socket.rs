@@ -137,13 +137,18 @@ impl Socket {
     fn stream(
         mut transport: AsyncTransportType,
     ) -> Pin<Box<impl Stream<Item = Result<Packet>> + 'static + Send>> {
-        // \`as_pin_box\` 需要可变借用，解码规则则要看传输类型，所以先拷一份解析器。
+        // `as_pin_box` 需要可变借用，解码规则则要看传输类型，所以先拷一份解析器。
         let decoder = transport.clone();
         // map the byte stream of the underlying transport
         // to a packet stream
         Box::pin(try_stream! {
             for await payload in transport.as_pin_box() {
-                for packet in decoder.decode(payload?)? {
+                let payload = payload?;
+                // 与同步实现的 poll 一致：空响应不算报文，继续等下一帧。
+                if payload.is_empty() {
+                    continue;
+                }
+                for packet in decoder.decode(payload)? {
                     yield packet;
                 }
             }

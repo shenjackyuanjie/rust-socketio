@@ -1,6 +1,5 @@
 use super::super::socket::Socket as InnerSocket;
 use crate::callback::OptionalCallback;
-use crate::socket::DEFAULT_MAX_POLL_TIMEOUT;
 use crate::transport::Transport;
 
 use crate::error::{Error, Result};
@@ -9,7 +8,6 @@ use crate::packet::{HandshakePacket, Packet, PacketId};
 use crate::transports::{PollingTransport, WebsocketSecureTransport, WebsocketTransport};
 use crate::{TlsConfig, ENGINE_IO_VERSION};
 use bytes::Bytes;
-use std::convert::TryFrom;
 use std::convert::TryInto;
 use std::fmt::Debug;
 use url::Url;
@@ -128,8 +126,19 @@ impl ClientBuilder {
 
         let mut url = self.url.clone();
 
-        let handshake: HandshakePacket =
-            Packet::try_from(transport.poll(DEFAULT_MAX_POLL_TIMEOUT)?)?.try_into()?;
+        // 握手响应也按传输规则解；把整段响应直接喂给 serde_json，会在服务端
+        // 顺手捎带其它包时报"尾随数据"。
+        let packet = transport
+            .decode(transport.poll(crate::DEFAULT_CONNECT_TIMEOUT)?)?
+            .into_iter()
+            .next()
+            .ok_or(Error::IncompletePacket())?;
+
+        if packet.packet_id != PacketId::Open {
+            return Err(Error::InvalidHandshake(format!("{:?}", packet.packet_id)));
+        }
+
+        let handshake: HandshakePacket = packet.try_into()?;
 
         // update the base_url with the new sid
         url.query_pairs_mut().append_pair("sid", &handshake.sid[..]);

@@ -59,6 +59,8 @@ impl Transport for PollingTransport {
             .client
             .post(self.address()?)
             .body(data_to_send)
+            // 没有期限时，服务端接了请求却不回包会让调用方一直阻塞。
+            .timeout(crate::DEFAULT_CONNECT_TIMEOUT)
             .send()?
             .status()
             .as_u16();
