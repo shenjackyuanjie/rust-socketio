@@ -154,13 +154,16 @@ impl Client {
 
         let socket = builder.inner_create().await?;
 
-        // 建连期间用户可能已经要求停止，别把新连接发布出去。
+        // New inner socket that can be connected
+        let mut client_socket = self.socket.write().await;
+
+        // 停止检查放在写锁里：用户正是在这段时间关闭旧连接并置了标志，
+        // 在这里复查才能保证不会出现"主动断开后又被接上"。
         if self.stop_requested.load(Ordering::Acquire) {
+            drop(client_socket);
             return Err(Error::ReconnectFailed());
         }
 
-        // New inner socket that can be connected
-        let mut client_socket = self.socket.write().await;
         *client_socket = socket;
 
         // 换代与清表都在 socket 写锁内完成：旧连接上没等到响应的 ACK 不会再回来，

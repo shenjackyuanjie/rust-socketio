@@ -28,8 +28,8 @@ pub struct Socket {
     last_ping: Arc<Mutex<Instant>>,
     last_pong: Arc<Mutex<Instant>>,
     connection_data: Arc<HandshakePacket>,
-    /// 握手响应里同批到达的其它包，先于新数据交给上层。
-    pending: Vec<Packet>,
+    /// 握手响应里同批到达的其它包，先于新数据交给上层；只交付一次。
+    pending: Arc<Mutex<Option<Vec<Packet>>>>,
     max_ping_timeout: u64,
     // Bellow are the fields that are only used when the async-callbacks feature is enabled.
     #[cfg(feature = "async-callbacks")]
@@ -65,7 +65,7 @@ impl Socket {
             last_ping: Arc::new(Mutex::new(Instant::now())),
             last_pong: Arc::new(Mutex::new(Instant::now())),
             connection_data: Arc::new(handshake),
-            pending,
+            pending: Arc::new(Mutex::new(Some(pending))),
             max_ping_timeout,
             #[cfg(feature = "async-callbacks")]
             on_close,
@@ -277,8 +277,15 @@ impl Socket {
     pub(crate) fn as_stream<'a>(
         &'a self,
     ) -> Pin<Box<dyn Stream<Item = Result<Packet>> + Send + 'a>> {
+        // 取走而不是复制：同一个 Socket 上多次建流时，握手余包只能交付一次。
+        let pending = self
+            .pending
+            .try_lock()
+            .ok()
+            .and_then(|mut slot| slot.take())
+            .unwrap_or_default();
         stream::unfold(
-            Self::stream(self.transport_raw.clone(), self.pending.clone()),
+            Self::stream(self.transport_raw.clone(), pending),
             |mut stream| async {
                 // Wait for the next payload or until we should have received the next ping.
                 match tokio::time::timeout(

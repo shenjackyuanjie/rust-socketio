@@ -219,16 +219,19 @@ impl Client {
         let builder = self.builder.lock()?;
         let new_client = builder.clone().connect_raw()?;
 
-        // 建连期间用户可能已经要求停止，别把新连接发布出去。
+        let mut client = self.client.write()?;
+
+        // 停止检查放在写锁内：用户正是在这段时间关闭旧连接并置了标志，
+        // 在这里复查才能保证不会出现"主动断开后又被接上"。
         if self
             .stop_requested
             .load(std::sync::atomic::Ordering::Acquire)
         {
+            drop(client);
             let _ = new_client.disconnect();
             return Err(Error::ReconnectFailed());
         }
 
-        let mut client = self.client.write()?;
         // 旧连接上没等到响应的 ACK 不会再回来，换代前先摘掉。
         client.clear_acks();
         *client = new_client;

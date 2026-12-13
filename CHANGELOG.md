@@ -88,9 +88,13 @@ The format is based on [Keep a Changelog], and this project adheres to
   still rejected. The async stream no longer reports an incomplete packet for a fresh frame.
 - Reconnect budgeting is per failure instead of process-wide: each drop gets its own exponential
   backoff window, so a connection that ran for hours still gets a full window on the first drop.
-  Attempts are counted in `u32` (a 255 limit no longer risks overflow), `disconnect()` cancels an
-  in-flight or backing-off reconnect in both clients, and a reconnect that never gets its
-  namespace `Connect` still counts against the limit.
+  Attempts are counted in `u32` (a 255 limit no longer risks overflow), and `disconnect()` cancels
+  an in-flight or backing-off reconnect in both clients by re-checking the stop flag while holding
+  the write lock that publishes the new connection.
+  A reconnect still counts as successful once the new transport is up and the namespace `CONNECT`
+  has been sent, not when the server answers it: a server that accepts and then immediately drops
+  the client starts a fresh window each time, exactly like the official client. The limit is a
+  per-failure-window limit, not a lifetime cap.
 - Calling `disconnect()` from inside an event callback no longer deadlocks on the callback table:
   the close reason is recorded first, the notification is deferred to the poll thread, and the
   async driver copies the disconnect reason out of its lock before running the close callback.

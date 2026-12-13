@@ -413,6 +413,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     /// Sets the maximum number of times to attempt reconnections. Defaults to
     /// an infinite number of attempts
+    /// 限制"一次断开"内最多尝试几次重连；未设置表示不限制。
+    ///
+    /// 计数在每次新故障后重新开始，是单次故障的预算而不是整个进程的上限。
     pub fn max_reconnect_attempts(mut self, reconnect_attempts: u8) -> Self {
         self.max_reconnect_attempts = Some(reconnect_attempts);
         self
