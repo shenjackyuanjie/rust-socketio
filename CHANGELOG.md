@@ -68,6 +68,8 @@ _2026.12.14_
   now surfaces as an error instead of an `unwrap` panic.
 - `Error::is_already_closed()` on both crates gives a typed check for a closed WebSocket instead of
   matching on the `Display` text.
+- The synchronous `RawClient` now emits `Event::Close` (`CloseReason::TransportClose`) once when the
+  transport closes, matching the async client instead of ending silently.
 - WebSocket frame conversion is shared between the async reader and the `Stream` impl.
 
 ## <a name="070">[0.7.0] - _Dependency refresh and leaner dependency tree_ </a>

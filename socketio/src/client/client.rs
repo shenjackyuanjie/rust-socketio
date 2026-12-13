@@ -417,7 +417,7 @@ mod test {
     }
 
     #[test]
-    fn socket_io_iterator_integration() -> Result<()> {
+    fn socket_io_iterator_stops_on_disconnect_and_a_new_iterator_resumes() -> Result<()> {
         let url = crate::test::socket_io_server();
         let builder = ClientBuilder::new(url);
         let builder_clone = builder.clone();
@@ -452,6 +452,20 @@ mod test {
 
         let _ = socket.disconnect();
         socket.reconnect()?;
+
+        // 连接断开后旧迭代器已经结束（这是 0.8 的契约），重连后要用新的迭代器继续消费。
+        let socket_clone = socket.clone();
+        let packets_clone = packets.clone();
+        std::thread::spawn(move || {
+            for packet in socket_clone.iter() {
+                {
+                    let mut packets = packets_clone.write().unwrap();
+                    if let Ok(packet) = packet {
+                        (*packets).push(packet);
+                    }
+                }
+            }
+        });
 
         // waiting for client to emit messages
         std::thread::sleep(Duration::from_millis(100));

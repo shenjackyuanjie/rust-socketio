@@ -38,6 +38,8 @@ pub struct RawClient {
     on_any: Arc<Mutex<Option<Callback<SocketAnyCallback>>>>,
     outstanding_acks: Arc<Mutex<Vec<Ack>>>,
     next_ack_id: Arc<AtomicI32>,
+    /// 传输层关闭只通知一次，避免重复调用关闭回调。
+    close_notified: Arc<std::sync::atomic::AtomicBool>,
     // namespace, for multiplexing messages
     nsp: String,
     // Data send in the opening packet (commonly used as for auth)
@@ -63,6 +65,7 @@ impl RawClient {
             on_any,
             outstanding_acks: Arc::new(Mutex::new(Vec::new())),
             next_ack_id: Arc::new(AtomicI32::new(0)),
+            close_notified: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             auth,
         })
     }
@@ -236,7 +239,17 @@ impl RawClient {
                         // Not our namespace continue polling
                     }
                 }
-                Ok(None) => return Ok(None),
+                Ok(None) => {
+                    // 传输层关闭：与异步客户端一致，补发一次 `Event::Close`，
+                    // 让调用方知道是断链而不是正常收尾。
+                    if !self
+                        .close_notified
+                        .swap(true, std::sync::atomic::Ordering::AcqRel)
+                    {
+                        self.callback(&Event::Close, CloseReason::TransportClose.as_str())?;
+                    }
+                    return Ok(None);
+                }
             }
         }
     }
