@@ -154,6 +154,9 @@ impl RawClient {
         let _ = self.socket.send(disconnect_packet);
         self.socket.disconnect()?;
 
+        // 主动断开已经通知过，后面传输层关闭时不要再补一次 `TransportClose`。
+        self.close_notified
+            .store(true, std::sync::atomic::Ordering::Release);
         let _ = self.callback(&Event::Close, CloseReason::IOClientDisconnect.as_str()); // trigger on_close
         Ok(())
     }
@@ -389,6 +392,9 @@ impl RawClient {
                     self.callback(&Event::Connect, "")?;
                 }
                 PacketId::Disconnect => {
+                    // 服务端主动断开也算已经通知，避免随后传输层关闭时重复回调。
+                    self.close_notified
+                        .store(true, std::sync::atomic::Ordering::Release);
                     self.callback(&Event::Close, CloseReason::IOServerDisconnect.as_str())?;
                 }
                 PacketId::ConnectError => {

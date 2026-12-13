@@ -67,5 +67,5 @@ showed improvements of up to 93% in speed.
 To make use of the async version, import the crate as follows:
 ```toml
 [dependencies]
-rust_engineio = "0.7"
+rust_engineio = "0.8"
 ```

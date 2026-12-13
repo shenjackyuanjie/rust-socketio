@@ -62,7 +62,7 @@
 //! To make use of the async version, import the crate as follows:
 //! ```toml
 //! [dependencies]
-//! rust_engineio = "0.7"
+//! rust_engineio = "0.8"
 //! ```
 //!
 #![allow(clippy::rc_buffer)]

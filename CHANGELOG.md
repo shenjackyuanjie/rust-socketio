@@ -38,6 +38,13 @@ The format is based on [Keep a Changelog], and this project adheres to
 
 ## _[Unreleased]_
 
+- The synchronous `RawClient` now emits `Event::Close` (`CloseReason::TransportClose`) exactly once
+  when the transport closes without a prior `Disconnect` packet, matching the async client. Explicit
+  client- and server-initiated disconnects keep their own reasons and are not followed by a second
+  notification.
+- The sync iterator integration test now asserts the "iterator ends on close" contract directly
+  instead of relying on thread timing.
+
 ## <a name="080">[0.8.0] - _Shared protocol decisions and behaviour parity_ </a>
 
 _2026.12.14_
@@ -52,9 +59,6 @@ _2026.12.14_
 - `rust_engineio::TlsConfig` is now a documented public re-export, and `rust_socketio::TlsConfig`
   re-exports it, so both crates expose one name for the TLS configuration type.
 - `rust_socketio` re-exports the auto-reconnecting `Client` at the crate root.
-- The synchronous `Client` iterator now ends when the underlying Engine.IO connection closes.
-  Callers that relied on an endless `Err(StoppedEngineIoSocket)` loop have to handle the end of
-  the iterator instead; the internal poll thread exits instead of spinning.
 
 ### Fixed
 
@@ -68,8 +72,8 @@ _2026.12.14_
   now surfaces as an error instead of an `unwrap` panic.
 - `Error::is_already_closed()` on both crates gives a typed check for a closed WebSocket instead of
   matching on the `Display` text.
-- The synchronous `RawClient` now emits `Event::Close` (`CloseReason::TransportClose`) once when the
-  transport closes, matching the async client instead of ending silently.
+- The internal synchronous poll loop ends when the Engine.IO connection closes instead of spinning on
+  `StoppedEngineIoSocket` forever (the iterator is crate-private, so this is not an API break).
 - WebSocket frame conversion is shared between the async reader and the `Stream` impl.
 
 ## <a name="070">[0.7.0] - _Dependency refresh and leaner dependency tree_ </a>

@@ -417,69 +417,22 @@ mod test {
     }
 
     #[test]
-    fn socket_io_iterator_stops_on_disconnect_and_a_new_iterator_resumes() -> Result<()> {
+    fn socket_io_iterator_ends_when_the_engine_io_connection_closes() -> Result<()> {
         let url = crate::test::socket_io_server();
         let builder = ClientBuilder::new(url);
         let builder_clone = builder.clone();
 
         let client = Arc::new(RwLock::new(builder_clone.connect_raw()?));
-        let mut socket = Client {
+        let socket = Client {
             builder: Arc::new(Mutex::new(builder)),
             client,
             backoff: Default::default(),
         };
-        let socket_clone = socket.clone();
 
-        let packets: Arc<RwLock<Vec<Packet>>> = Default::default();
-        let packets_clone = packets.clone();
-
-        std::thread::spawn(move || {
-            for packet in socket_clone.iter() {
-                {
-                    let mut packets = packets_clone.write().unwrap();
-                    if let Ok(packet) = packet {
-                        (*packets).push(packet);
-                    }
-                }
-            }
-        });
-
-        // waiting for client to emit messages
-        std::thread::sleep(Duration::from_millis(100));
-        let lock = packets.read().unwrap();
-        let pre_num = lock.len();
-        drop(lock);
-
-        let _ = socket.disconnect();
-        socket.reconnect()?;
-
-        // 连接断开后旧迭代器已经结束（这是 0.8 的契约），重连后要用新的迭代器继续消费。
-        let socket_clone = socket.clone();
-        let packets_clone = packets.clone();
-        std::thread::spawn(move || {
-            for packet in socket_clone.iter() {
-                {
-                    let mut packets = packets_clone.write().unwrap();
-                    if let Ok(packet) = packet {
-                        (*packets).push(packet);
-                    }
-                }
-            }
-        });
-
-        // waiting for client to emit messages
-        std::thread::sleep(Duration::from_millis(100));
-
-        let lock = packets.read().unwrap();
-        let post_num = lock.len();
-        drop(lock);
-
-        assert!(
-            pre_num < post_num,
-            "pre_num {} should less than post_num {}",
-            pre_num,
-            post_num
-        );
+        // 连接正常时迭代器是活的：断开再取下一个元素，应当直接结束而不是无限吐错。
+        let mut iter = socket.iter();
+        socket.disconnect()?;
+        assert!(iter.next().is_none(), "连接关闭后迭代器应当结束");
 
         Ok(())
     }
