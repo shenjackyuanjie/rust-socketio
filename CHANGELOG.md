@@ -44,6 +44,10 @@ The format is based on [Keep a Changelog], and this project adheres to
   notification.
 - The sync iterator integration test now asserts the "iterator ends on close" contract directly
   instead of relying on thread timing.
+- Known limitation (sync client only): a transport-level close now reports `Event::Close`, but the
+  auto-reconnecting wrapper still restarts via `IncompleteResponseFromEngineIo` and closes the old
+  connection with `IOClientDisconnect`, so the close reason of the first failure is not preserved.
+  Unifying the reconnect decision on "manual / server / transport" is the next planned step.
 
 ## <a name="080">[0.8.0] - _Shared protocol decisions and behaviour parity_ </a>
 
