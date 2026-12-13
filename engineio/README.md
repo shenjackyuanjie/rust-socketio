@@ -65,6 +65,6 @@ can only be executed with [`tokio`](https://tokio.rs). In the first benchmarks t
 showed improvements of up to 93% in speed.
 To make use of the async version, import the crate as follows:
 ```toml
-[depencencies]
-rust-engineio = { version = "0.3.1", features = ["async"] }
+[dependencies]
+rust-engineio = { version = "0.7", features = ["async"] }
 ```

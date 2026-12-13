@@ -236,6 +236,9 @@ let socket = ClientBuilder::new("http://localhost:4200/")
         doc = r#"
 # Example for rustls
 
+`rustls::ClientConfig::builder()` uses the process-default `CryptoProvider`, so call
+`CryptoProvider::install_default()` during startup if more than one provider feature is enabled.
+
 ```rust
 use rust_socketio::{ClientBuilder, Payload};
 

@@ -297,6 +297,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         doc = r#"
 # Example for rustls
 
+`rustls::ClientConfig::builder()` uses the process-default `CryptoProvider`, so call
+`CryptoProvider::install_default()` during startup if more than one provider feature is enabled.
+
 ```rust
 use rust_socketio::{asynchronous::ClientBuilder, Payload};
 use futures_util::future::FutureExt;

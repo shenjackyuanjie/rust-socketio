@@ -598,8 +598,11 @@ impl Client {
 }
 
 fn allocate_ack_id(next_ack_id: &AtomicI32) -> i32 {
+    // `fetch_update` 被改名为 `try_update`，但后者要到 Rust 1.95 才稳定；这里保持旧名字，
+    // 以免为一个改名把整个 crate 的最低 Rust 版本拉到 1.95。
+    #[allow(deprecated)]
     next_ack_id
-        .try_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
+        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
             Some(if current == i32::MAX { 0 } else { current + 1 })
         })
         .unwrap_or(0)

@@ -60,8 +60,8 @@
 //! showed improvements of up to 93% in speed.
 //! To make use of the async version, import the crate as follows:
 //! ```toml
-//! [depencencies]
-//! rust-engineio = { version = "0.3.1", features = ["async"] }
+//! [dependencies]
+//! rust-engineio = { version = "0.7", features = ["async"] }
 //! ```
 //!
 #![allow(clippy::rc_buffer)]
@@ -93,12 +93,16 @@ pub const ENGINE_IO_VERSION: i32 = 4;
 
 /// Engine.IO 的 `t` 查询参数，用于绕开中间层缓存。
 ///
-/// 服务端只把它当作一次性标记，本身不参与任何校验，这里用毫秒时间戳填充。
-pub(crate) fn cache_buster() -> u128 {
-    std::time::SystemTime::now()
+/// 服务端只把它当作一次性标记，本身不参与任何校验。用毫秒时间戳加进程内自增序号，
+/// 保证同一毫秒内接连发出的轮询请求也各自不同，不会被中间层当成同一个响应复用。
+pub(crate) fn cache_buster() -> String {
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let millis = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|elapsed| elapsed.as_millis())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("{millis}-{seq}")
 }
 
 /// Contains the error type which will be returned with every result in this

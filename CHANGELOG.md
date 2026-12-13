@@ -41,20 +41,28 @@ The format is based on [Keep a Changelog], and this project adheres to
 
 _2026.12.14_
 
-- Bump every direct dependency to its latest release, including `reqwest` 0.13,
-  `tokio-tungstenite` 0.30, `rustls` 0.23.49, `http` 1.6, `tokio` 1.54, `serde_json` 1.0.157 and
-  `rand` 0.10.5.
-- The minimum supported Rust version is now 1.85, required by `reqwest` and `tokio-tungstenite`.
-  Running the test suite additionally needs 1.93 because of `serial_test`.
+- Update the direct dependencies to their current releases and re-resolve the lockfile:
+  `serde` 1.0.230, `serde_json` 1.0.157, `http` 1.6, `tokio` 1.54.2, `url` 2.5.9,
+  `rustls` 0.23.49 and `rand` 0.10.5 (`reqwest` 0.13.5 and `tokio-tungstenite` 0.30 are unchanged).
+- Declare `rust-version = "1.88"` in both manifests. That lower bound comes from the resolved
+  `url` → `idna` → `idna_adapter`/`icu_*` chain (1.86/1.88); running this test suite needs 1.93.1
+  because of `serial_test`.
 - Keep building rustls client configurations through the process-default `CryptoProvider`
-  (annotated with `#[allow(deprecated)]`) so the crates do not force `aws-lc-rs` or `ring` on
-  downstream users after rustls 0.23.49 deprecated `ClientConfig::builder()`, and switch to
-  `Atomic::try_update`, the renamed `fetch_update`.
-- Remove the `adler32` dependency. The `t` cache-buster query parameter is now a plain
-  millisecond timestamp instead of an adler32 hash of the formatted `SystemTime` debug output.
+  (annotated with `#[allow(deprecated)]`) instead of naming a provider in the helper code, after
+  rustls 0.23.49 deprecated `ClientConfig::builder()`. Note that the rustls feature paths already
+  pull `aws-lc-rs` in through `reqwest`. For the same reason `allocate_ack_id` keeps the
+  deprecated `Atomic::fetch_update`: its rename to `try_update` is only stable since Rust 1.95.
+- Refresh the install snippets in the crate docs and READMEs to `0.7`.
+- Note for users coming from `0.6.0`, which this fork now ships for the first time:
+  - A TLS backend has to be selected explicitly when default features are disabled, and both
+    backends enabled at once is a compile error (see `socketio`/`engineio` feature lists).
+  - The `close` callback now receives the disconnect reason (`CloseReason`) as its payload.
+  - Async ACK ids are allocated without collisions under concurrent emits.
+- Remove the `adler32` dependency from both crates (Socket.IO never used it). The `t`
+  cache-buster query parameter is now a plain millisecond timestamp instead of an adler32 hash of
+  the formatted `SystemTime` debug output.
 - Remove the direct `tungstenite` dependency and use the re-export from `tokio-tungstenite`.
 - Replace the `lazy_static` dev-dependency used by the benchmarks with `std::sync::LazyLock`.
-- Remove the unused `adler32` dependency from the Socket.IO crate.
 
 ## <a name="060">[0.6.0] - _Multi-payload fix and http 1.0_ </a>
 

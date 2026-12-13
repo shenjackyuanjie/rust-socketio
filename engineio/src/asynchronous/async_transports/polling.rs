@@ -55,7 +55,7 @@ impl PollingTransport {
 
     fn address(mut url: Url) -> Result<Url> {
         url.query_pairs_mut()
-            .append_pair("t", &crate::cache_buster().to_string());
+            .append_pair("t", &crate::cache_buster());
         Ok(url)
     }
 

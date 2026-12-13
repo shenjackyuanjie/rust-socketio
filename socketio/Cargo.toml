@@ -3,6 +3,7 @@ name = "rust_socketio"
 version = "0.7.0"
 authors = ["Bastian Kersting <bastian@cmbt.de>"]
 edition = "2021"
+rust-version = "1.88"
 description = "An implementation of a socketio client written in rust."
 readme = "../README.md"
 repository = "https://github.com/1c3t3a/rust-socketio"
@@ -25,7 +26,7 @@ url = "2.5.9"
 tokio = { version = "1.54.2", optional = true }
 futures-util = { version = "0.3.34", default-features = false, features = ["sink"], optional = true }
 async-stream = { version = "0.3.6", optional = true }
-log = "0.4.35"
+log = { version = "0.4.35", optional = true }
 serde = "1.0.230"
 native-tls = { version = "0.2.18", optional = true }
 rustls = { version = "0.23.49", default-features = false, optional = true }
@@ -43,7 +44,7 @@ features = ["macros", "rt-multi-thread"]
 [features]
 default = ["native-tls"]
 async-callbacks = ["rust_engineio/async-callbacks"]
-async = ["async-callbacks", "rust_engineio/async", "tokio", "futures-util", "async-stream"]
+async = ["async-callbacks", "rust_engineio/async", "tokio", "futures-util", "async-stream", "dep:log"]
 native-tls = ["rust_engineio/native-tls", "_native-tls"]
 native-tls-vendored = ["rust_engineio/native-tls-vendored", "_native-tls"]
 rustls-tls-native-roots = ["rust_engineio/rustls-tls-native-roots", "_rustls-tls"]

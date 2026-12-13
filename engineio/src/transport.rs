@@ -25,7 +25,7 @@ pub trait Transport {
     fn address(&self) -> Result<Url> {
         let mut url = self.base_url()?;
         url.query_pairs_mut()
-            .append_pair("t", &crate::cache_buster().to_string());
+            .append_pair("t", &crate::cache_buster());
         Ok(url)
     }
 }
