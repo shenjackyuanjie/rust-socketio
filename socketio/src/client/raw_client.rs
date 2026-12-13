@@ -54,6 +54,8 @@ pub struct RawClient {
     close_reason: Arc<Mutex<Option<CloseReason>>>,
     /// 当前线程是否正在执行用户回调；回调里调 `disconnect()` 时不能重入回调表。
     in_callback: Arc<std::sync::atomic::AtomicBool>,
+    /// 用户主动断开后置位；跨重连共享，用来撤销在途重连。
+    stop_requested: Arc<std::sync::atomic::AtomicBool>,
     // namespace, for multiplexing messages
     nsp: String,
     // Data send in the opening packet (commonly used as for auth)
@@ -61,16 +63,14 @@ pub struct RawClient {
 }
 
 impl RawClient {
-    /// Creates a socket with a certain address to connect to as well as a
-    /// namespace. If `None` is passed in as namespace, the default namespace
-    /// `"/"` is taken.
-    /// ```
-    pub(crate) fn new<T: Into<String>>(
+    /// 创建连接；`stop_requested` 与调用方共用，使重连后仍能看到用户的断开意图。
+    pub(crate) fn with_stop_flag<T: Into<String>>(
         socket: InnerSocket,
         namespace: T,
         on: Arc<Mutex<HashMap<Event, Callback<SocketCallback>>>>,
         on_any: Arc<Mutex<Option<Callback<SocketAnyCallback>>>>,
         auth: Option<Value>,
+        stop_requested: Arc<std::sync::atomic::AtomicBool>,
     ) -> Result<Self> {
         Ok(RawClient {
             socket,
@@ -82,6 +82,7 @@ impl RawClient {
             close_notified: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             close_reason: Arc::new(Mutex::new(None)),
             in_callback: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            stop_requested,
             auth,
         })
     }
@@ -163,7 +164,11 @@ impl RawClient {
     ///
     /// ```
     pub fn disconnect(&self) -> Result<()> {
-        // 先把"用户主动断开"记下来：之后的底层关闭会报传输断开，
+        // 用户明确要断开：置位跨代共享的停止标志，重连循环据此收手。
+        self.stop_requested
+            .store(true, std::sync::atomic::Ordering::Release);
+
+        // 再把"用户主动断开"记下来：之后的底层关闭会报传输断开，
         // 若让它先记上，自动重连就会把主动断开又接回去。这里只记账不发通知，
         // 因为本方法可能正是从某个回调里调用的，发通知会重入回调表。
         self.record_close_reason(CloseReason::IOClientDisconnect);
@@ -333,6 +338,12 @@ impl RawClient {
             None,
         ));
         let _ = self.socket.disconnect();
+    }
+
+    /// 用户是否已经要求断开（跨重连有效）。
+    pub(crate) fn stop_requested(&self) -> bool {
+        self.stop_requested
+            .load(std::sync::atomic::Ordering::Acquire)
     }
 
     /// 补发一次关闭通知：原因已记录但通知被推迟（例如在回调里）时用。

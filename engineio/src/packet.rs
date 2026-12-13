@@ -93,7 +93,10 @@ impl TryFrom<Packet> for HandshakePacket {
     fn try_from(packet: Packet) -> Result<HandshakePacket> {
         // 握手响应必须是 Open 包；校验放在这里，两套客户端共用同一条规则。
         if packet.packet_id != PacketId::Open {
-            return Err(Error::InvalidHandshake(packet.packet_id.to_string()));
+            return Err(Error::InvalidHandshake(format!(
+                "expected Open, got {:?}",
+                packet.packet_id
+            )));
         }
         Ok(serde_json::from_slice(packet.data[..].as_ref())?)
     }

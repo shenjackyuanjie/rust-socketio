@@ -218,7 +218,7 @@ impl Client {
     fn do_reconnect(&self) -> Result<()> {
         // 短锁复制一份 builder：建连期间不占着它，取消分支也不用担心回调重入。
         let builder = self.builder.lock()?.clone();
-        let new_client = builder.connect_raw()?;
+        let new_client = builder.connect_raw_with_stop_flag(self.stop_requested.clone())?;
 
         let mut client = self.client.write()?;
 
@@ -253,6 +253,17 @@ impl Client {
             .read()
             .ok()
             .and_then(|client| client.close_reason())
+    }
+
+    /// 用户是否已经要求停止（外层或从回调里调用 `disconnect()` 都算）。
+    fn user_stopped(&self) -> bool {
+        self.stop_requested
+            .load(std::sync::atomic::Ordering::Acquire)
+            || self
+                .client
+                .read()
+                .map(|client| client.stop_requested())
+                .unwrap_or(false)
     }
 
     /// 补发一次推迟过的关闭通知。
@@ -302,14 +313,19 @@ impl Client {
             }
 
             // 三种退出原因各自决定是否重连，别再把它们混成一个"传输错误"。
-            let should_reconnect = match self_clone.close_reason() {
-                // 手动断开：不重连。
-                Some(CloseReason::IOClientDisconnect) => false,
-                // 服务端踢下：默认不重连，与官方客户端一致。
-                Some(CloseReason::IOServerDisconnect) => self_clone.reconnect_on_disconnect(),
-                // 传输层断开：只有显式允许重连时才重连。
-                Some(CloseReason::TransportClose) => self_clone.reconnect_enabled(),
-                None => false,
+            // 用户在 `Close` 回调里调 `disconnect()` 也会置停止标志，这里一并尊重。
+            let should_reconnect = if self_clone.user_stopped() {
+                false
+            } else {
+                match self_clone.close_reason() {
+                    // 手动断开：不重连。
+                    Some(CloseReason::IOClientDisconnect) => false,
+                    // 服务端踢下：默认不重连，与官方客户端一致。
+                    Some(CloseReason::IOServerDisconnect) => self_clone.reconnect_on_disconnect(),
+                    // 传输层断开：只有显式允许重连时才重连。
+                    Some(CloseReason::TransportClose) => self_clone.reconnect_enabled(),
+                    None => false,
+                }
             };
 
             // 无论重连成功与否，旧连接的 ACK 都不再有效；彻底收尾时一并摘掉。

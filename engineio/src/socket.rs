@@ -64,18 +64,15 @@ impl Socket {
     /// Opens the connection to a specified server. The first Pong packet is sent
     /// to the server to trigger the Ping-cycle.
     pub fn connect(&self) -> Result<()> {
-        // SAFETY: Has valid handshake due to type
-        self.connected.store(true, Ordering::Release);
-
         // set the last ping to now and set the connected state
         *self.last_ping.lock()? = Instant::now();
 
         // emit a pong packet to keep trigger the ping cycle on the server
-        if let Err(error) = self.emit(Packet::new(PacketId::Pong, Bytes::new())) {
-            // 第一次 Pong 都没发出去，连接并没有真的建立，别让状态停在已连接。
-            self.connected.store(false, Ordering::Release);
-            return Err(error);
-        }
+        // 首次 Pong 发成功才算真的连上：失败时不能留下"已连接"的假状态。
+        self.emit_unchecked(Packet::new(PacketId::Pong, Bytes::new()))?;
+
+        // SAFETY: Has valid handshake due to type
+        self.connected.store(true, Ordering::Release);
 
         if let Some(on_open) = self.on_open.as_ref() {
             spawn_scoped!(on_open(()));
@@ -106,6 +103,11 @@ impl Socket {
             return Err(error);
         }
 
+        self.emit_unchecked(packet)
+    }
+
+    /// 不做连接状态检查的发送：供 `connect()` 在置位前发送首个 Pong。
+    fn emit_unchecked(&self, packet: Packet) -> Result<()> {
         let is_binary = packet.packet_id == PacketId::MessageBinary;
 
         // send a post request with the encoded payload as body

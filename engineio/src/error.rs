@@ -14,7 +14,7 @@ use url::ParseError as UrlParseError;
 pub enum Error {
     // Conform to https://rust-lang.github.io/api-guidelines/naming.html#names-use-a-consistent-word-order-c-word-order
     // Negative verb-object
-    #[error("Invalid packet id: {0}")]
+    #[error("Invalid packet id: {0} ({0:#04x})")]
     InvalidPacketId(u8),
     #[error("Error while parsing an incomplete packet")]
     IncompletePacket(),

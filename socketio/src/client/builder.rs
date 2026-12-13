@@ -352,6 +352,14 @@ let socket = ClientBuilder::new("http://localhost:4200/")
     }
 
     pub fn connect_raw(self) -> Result<RawClient> {
+        self.connect_raw_with_stop_flag(Default::default())
+    }
+
+    /// 与 `connect_raw` 相同，但让新连接沿用调用方的停止标志。
+    pub(crate) fn connect_raw_with_stop_flag(
+        self,
+        stop_requested: Arc<std::sync::atomic::AtomicBool>,
+    ) -> Result<RawClient> {
         // Parse url here rather than in new to keep new returning Self.
         let mut url = Url::parse(&self.address)?;
 
@@ -377,12 +385,13 @@ let socket = ClientBuilder::new("http://localhost:4200/")
 
         let inner_socket = InnerSocket::new(engine_client)?;
 
-        let socket = RawClient::new(
+        let socket = RawClient::with_stop_flag(
             inner_socket,
             &self.namespace,
             self.on,
             self.on_any,
             self.auth,
+            stop_requested,
         )?;
         socket.connect()?;
 
