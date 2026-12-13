@@ -54,9 +54,10 @@ The format is based on [Keep a Changelog], and this project adheres to
   `IOClientDisconnect`, losing the real reason.
 - Opening a connection is bounded by `rust_engineio::DEFAULT_CONNECT_TIMEOUT` (15s per step): the
   TCP/TLS handshake, the async Engine.IO handshake read, the WebSocket upgrade (probe write, reply
-  and upgrade write together) and the polling `POST` all fail with `Error::OpenTimeout` instead of
-  waiting forever on a server that never answers. The blocking handshake uses the same limit instead
-  of the old 45s poll timeout.
+  and upgrade write together) are bounded, and the polling `POST` carries a request timeout too, so
+  a server that accepts and never answers can no longer hang the caller. The async paths report
+  `Error::OpenTimeout`; the blocking `POST` surfaces the underlying `reqwest` timeout error. The
+  blocking handshake uses the same limit instead of the old 45s poll timeout.
 - The handshake now decodes the first packet with the transport's own framing rule and rejects a
   first packet that is not `Open`. Decoding the whole polling body as one JSON document failed with
   a trailing-data error whenever the server batched another packet with the handshake.

@@ -371,8 +371,9 @@ impl Client {
         let disconnect_packet =
             Packet::new(PacketId::Disconnect, self.nsp.clone(), None, None, 0, None);
 
-        self.socket.read().await.send(disconnect_packet).await?;
-        self.socket.read().await.disconnect().await?;
+        // 断开是尽力而为：已经断了就跳过发送，不把"重复断开"报成错误。
+        let _ = self.socket.read().await.send(disconnect_packet).await;
+        let _ = self.socket.read().await.disconnect().await;
 
         Ok(())
     }
@@ -592,6 +593,9 @@ impl Client {
                     *(self.disconnect_reason.write().await) = DisconnectReason::Server;
                     self.callback(&Event::Close, CloseReason::IOServerDisconnect.as_str())
                         .await?;
+                    // 命名空间已经被服务端断开：结束当前消费轮次，
+                    // 否则底层还在心跳时 `reconnect_on_disconnect` 永远没机会执行。
+                    let _ = self.socket.read().await.disconnect().await;
                 }
                 PacketId::ConnectError => {
                     self.callback(
