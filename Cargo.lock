@@ -1382,7 +1382,7 @@ dependencies = [
 
 [[package]]
 name = "rust_engineio"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "async-stream",
  "async-trait",
@@ -1405,7 +1405,7 @@ dependencies = [
 
 [[package]]
 name = "rust_socketio"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "async-stream",
  "backoff",

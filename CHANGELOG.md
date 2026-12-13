@@ -12,6 +12,7 @@ The format is based on [Keep a Changelog], and this project adheres to
 ## Overview
 
 * [unreleased](#unreleased)
+* [`0.8.1`](#081) - _2026.12.14_
 * [`0.8.0`](#080) - _2026.12.14_
 * [`0.7.0`](#070) - _2026.12.14_
 * [`0.6.0`](#060) - _2024.04.16_
@@ -37,6 +38,10 @@ The format is based on [Keep a Changelog], and this project adheres to
 * [`0.1.0`](#010) – _2021.01.05_
 
 ## _[Unreleased]_
+
+## <a name="081">[0.8.1] - _Protocol framing, reconnect state machine and ACK lifetime_ </a>
+
+_2026.12.14_
 
 - The synchronous `RawClient` now emits `Event::Close` (`CloseReason::TransportClose`) exactly once
   when the transport closes without a prior `Disconnect` packet, matching the async client. Explicit
