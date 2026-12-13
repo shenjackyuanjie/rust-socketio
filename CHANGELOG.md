@@ -86,18 +86,6 @@ _2026.12.14_
   in flight may be ignored, and an expired entry is reclaimed lazily instead of through a timer. The
   official client fires an error callback from a timer instead; this crate stays silent, as before.
 
-### Known limitations
-
-- An ACK that was already read but not yet handed to its callback can still be dropped when the
-  connection ends in the same instant (`handle_ack` vs `clear_acks`); the crate has no way to tell
-  "already received" from "never received".
-- Attachment collection has no deadline of its own: as long as the server keeps sending heartbeats,
-  a connection that never delivers the announced attachments keeps the poll loop busy. The engine
-  ping timeout still catches a dead link.
-- A blocking WebSocket write has no timeout of its own; a peer that stops reading can make
-  `disconnect()` wait for backpressure.
-- `reconnect(false)` disables reconnection entirely; `reconnect_on_disconnect(true)` only takes
-  effect when reconnection is enabled, matching the official client.
 - Packets batched with the handshake response in the same polling body are no longer dropped: the
   builder keeps them and the socket dispatches them first, in order, before reading the transport.
   The `Open` check now lives in `HandshakePacket::try_from`, so both clients reject a non-`Open`
@@ -121,6 +109,23 @@ _2026.12.14_
   `on_open` afterwards, while `disconnect()` always clears local state even if the close packet
   fails. An attachment stream that ends early now reports a transport close instead of a malformed
   packet, so the reconnect decision sees the truth.
+
+### Known limitations
+
+- An ACK that was already read but not yet handed to its callback can still be dropped when the
+  connection ends in the same instant (`handle_ack` vs `clear_acks`); the crate has no way to tell
+  "already received" from "never received".
+- Attachment collection has no deadline of its own: as long as the server keeps sending heartbeats,
+  a connection that never delivers the announced attachments keeps the poll loop busy. The engine
+  ping timeout still catches a dead link.
+- A blocking WebSocket write has no timeout of its own; a peer that stops reading can make
+  `disconnect()` wait for backpressure.
+- The 15s deadline covers the blocking handshake, the async handshake read, the WebSocket upgrade
+  probe and the polling `POST`; the first `Pong` and the namespace `CONNECT` writes still rely on
+  the socket write itself, which has no deadline.
+- `reconnect(false)` turns reconnection off. In the blocking client it also overrides
+  `reconnect_on_disconnect(true)`; in the async client a server-initiated namespace disconnect is
+  gated by `reconnect_on_disconnect` alone. The two switches are not one rule across clients.
 
 ## <a name="080">[0.8.0] - _Shared protocol decisions and behaviour parity_ </a>
 
