@@ -52,7 +52,8 @@ pub struct RawClient {
     close_notified: Arc<std::sync::atomic::AtomicBool>,
     /// 连接结束的原因，先发生的那一个生效，用于决定是否需要重连。
     close_reason: Arc<Mutex<Option<CloseReason>>>,
-    /// 当前线程是否正在执行用户回调；回调里调 `disconnect()` 时不能重入回调表。
+    /// 当前线程是否正在执行用户回调；回调表与标记都由 builder 共享，
+    /// 所以另一条同源连接在回调里断开时也不会重入同一把表锁。
     in_callback: Arc<std::sync::atomic::AtomicBool>,
     /// 用户主动断开后置位；跨重连共享，用来撤销在途重连。
     stop_requested: Arc<std::sync::atomic::AtomicBool>,
@@ -71,6 +72,7 @@ impl RawClient {
         on_any: Arc<Mutex<Option<Callback<SocketAnyCallback>>>>,
         auth: Option<Value>,
         stop_requested: Arc<std::sync::atomic::AtomicBool>,
+        in_callback: Arc<std::sync::atomic::AtomicBool>,
     ) -> Result<Self> {
         Ok(RawClient {
             socket,
@@ -81,7 +83,7 @@ impl RawClient {
             next_ack_id: Arc::new(AtomicI32::new(0)),
             close_notified: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             close_reason: Arc::new(Mutex::new(None)),
-            in_callback: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            in_callback,
             stop_requested,
             auth,
         })

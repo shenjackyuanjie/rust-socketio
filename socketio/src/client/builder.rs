@@ -35,6 +35,8 @@ pub struct ClientBuilder {
     pub(crate) address: String,
     on: Arc<Mutex<HashMap<Event, Callback<SocketCallback>>>>,
     on_any: Arc<Mutex<Option<Callback<SocketAnyCallback>>>>,
+    /// 同一份回调表被所有克隆共享，重入标记也必须跟着表走而不是跟着连接走。
+    in_callback: Arc<std::sync::atomic::AtomicBool>,
     namespace: String,
     tls_config: Option<TlsConfig>,
     opening_headers: Option<HeaderMap>,
@@ -84,6 +86,7 @@ impl ClientBuilder {
             address: address.into(),
             on: Arc::new(Mutex::new(HashMap::new())),
             on_any: Arc::new(Mutex::new(None)),
+            in_callback: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             namespace: "/".to_owned(),
             tls_config: None,
             opening_headers: None,
@@ -392,6 +395,7 @@ let socket = ClientBuilder::new("http://localhost:4200/")
             self.on_any,
             self.auth,
             stop_requested,
+            self.in_callback,
         )?;
         socket.connect()?;
 
