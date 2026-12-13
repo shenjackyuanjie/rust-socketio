@@ -387,12 +387,15 @@ impl RawClient {
             }
         }
 
+        let mut on = self.on.lock()?;
+        let mut on_any = self.on_any.lock()?;
+
+        // 表锁到手之后再置标记：同源连接都必须先拿这把锁，因此标记在该临界区内可靠；
+        // 标记的复位由 `InCallback` 在表锁释放之前完成（声明顺序保证 drop 顺序）。
         self.in_callback
             .store(true, std::sync::atomic::Ordering::Release);
         let _guard = InCallback(&self.in_callback);
 
-        let mut on = self.on.lock()?;
-        let mut on_any = self.on_any.lock()?;
         let lock = on.deref_mut();
         let on_any_lock = on_any.deref_mut();
 
