@@ -22,13 +22,16 @@ pub struct Client {
 
 impl Client {
     pub(crate) fn new(builder: ClientBuilder) -> Result<Self> {
-        let builder_clone = builder.clone();
-        let client = builder_clone.connect_raw()?;
+        // 首代连接就与外层共用停止标志：用户在首代回调里调 `disconnect()` 也要能撤销重连。
+        let stop_requested = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let client = builder
+            .clone()
+            .connect_raw_with_stop_flag(stop_requested.clone())?;
 
         let s = Self {
             builder: Arc::new(Mutex::new(builder)),
             client: Arc::new(RwLock::new(client)),
-            stop_requested: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            stop_requested,
         };
         s.poll_callback();
 
@@ -207,6 +210,11 @@ impl Client {
             match backoff.next_backoff() {
                 Some(backoff) => std::thread::sleep(backoff),
                 None => return Err(Error::ReconnectFailed()),
+            }
+
+            // 睡醒先复查：退避期间用户可能已经断开，别白建一条连接。
+            if self.user_stopped() {
+                return Err(Error::ReconnectFailed());
             }
 
             if self.do_reconnect().is_ok() {
