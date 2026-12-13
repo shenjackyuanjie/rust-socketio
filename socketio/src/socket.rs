@@ -62,6 +62,11 @@ impl Socket {
         // 头与附件必须连续发出：两个并发请求交错会让对端按错误的顺序重组附件。
         let _sending = self.send_lock.lock()?;
 
+        // 拿到发送锁后再查一次状态：排在前面的发送可能已经把连接标记为关闭。
+        if !self.is_engineio_connected()? || !self.connected.load(Ordering::Acquire) {
+            return Err(Error::IllegalActionBeforeOpen());
+        }
+
         // the packet, encoded as an engine.io message packet
         let engine_packet = EnginePacket::new(EnginePacketId::Message, Bytes::from(&packet));
         self.engine_client.emit(engine_packet)?;
