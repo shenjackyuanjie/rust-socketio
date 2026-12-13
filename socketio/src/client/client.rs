@@ -216,8 +216,9 @@ impl Client {
     }
 
     fn do_reconnect(&self) -> Result<()> {
-        let builder = self.builder.lock()?;
-        let new_client = builder.clone().connect_raw()?;
+        // 短锁复制一份 builder：建连期间不占着它，取消分支也不用担心回调重入。
+        let builder = self.builder.lock()?.clone();
+        let new_client = builder.connect_raw()?;
 
         let mut client = self.client.write()?;
 
@@ -228,7 +229,8 @@ impl Client {
             .load(std::sync::atomic::Ordering::Acquire)
         {
             drop(client);
-            let _ = new_client.disconnect();
+            // 候选连接还没对外发布，静默关掉即可，别触发共享的 Close 回调。
+            new_client.close_quietly();
             return Err(Error::ReconnectFailed());
         }
 
@@ -251,6 +253,13 @@ impl Client {
             .read()
             .ok()
             .and_then(|client| client.close_reason())
+    }
+
+    /// 补发一次推迟过的关闭通知。
+    fn flush_close(&self) {
+        if let Ok(client) = self.client.read() {
+            client.flush_close_notification();
+        }
     }
 
     /// 丢弃当前连接的待确认 ACK（连接已经结束，回调不会再被调用）。
@@ -304,11 +313,14 @@ impl Client {
             };
 
             // 无论重连成功与否，旧连接的 ACK 都不再有效；彻底收尾时一并摘掉。
+            // 关闭通知若曾在回调里被推迟，这里补发一次（此时不在回调栈上）。
             if !should_reconnect {
+                self_clone.flush_close();
                 self_clone.clear_acks();
                 break;
             }
             if self_clone.reconnect().is_err() {
+                self_clone.flush_close();
                 self_clone.clear_acks();
                 break;
             }

@@ -322,6 +322,31 @@ impl RawClient {
         }
     }
 
+    /// 关闭一条还没对外发布的候选连接：不发关闭通知，也不改本连接的原因。
+    pub(crate) fn close_quietly(&self) {
+        let _ = self.socket.send(Packet::new(
+            PacketId::Disconnect,
+            self.nsp.clone(),
+            None,
+            None,
+            0,
+            None,
+        ));
+        let _ = self.socket.disconnect();
+    }
+
+    /// 补发一次关闭通知：原因已记录但通知被推迟（例如在回调里）时用。
+    pub(crate) fn flush_close_notification(&self) {
+        let Some(reason) = self.close_reason() else {
+            return;
+        };
+        if !self
+            .close_notified
+            .swap(true, std::sync::atomic::Ordering::AcqRel)
+        {
+            let _ = self.callback(&Event::Close, reason.as_str());
+        }
+    }
     /// 连接彻底结束时摘掉待确认的 ACK：这些回调再也不会被调用，
     /// 留着还会让回调闭包与 client 互相持有而无法释放。
     pub(crate) fn clear_acks(&self) {

@@ -154,7 +154,13 @@ impl Client {
 
         let socket = builder.inner_create().await?;
 
-        // New inner socket that can be connected
+        // 先在候选连接上完成 engine 连接与命名空间 CONNECT，成功后才发布：
+        // 否则发布到 `self.connect()` 之间，用户 `disconnect()` 会撞上一个没连上的 socket。
+        socket.connect().await?;
+        let auth = self.auth.as_ref().map(|data| data.to_string());
+        let open_packet = Packet::new(PacketId::Connect, self.nsp.clone(), auth, None, 0, None);
+        socket.send(open_packet).await?;
+
         let mut client_socket = self.socket.write().await;
 
         // 停止检查放在写锁里：用户正是在这段时间关闭旧连接并置了标志，
@@ -170,11 +176,7 @@ impl Client {
         // 而 `emit_with_ack` 是在 socket 读锁内登记并发送的，两边不会交错。
         self.outstanding_acks.write().await.clear();
 
-        // Now that we have replaced `self.socket`, we drop the write lock
-        // because the `connect` method we call below will need to use it
         drop(client_socket);
-
-        self.connect().await?;
 
         Ok(())
     }
