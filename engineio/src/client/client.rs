@@ -30,6 +30,8 @@ pub struct ClientBuilder {
     tls_config: Option<TlsConfig>,
     headers: Option<HeaderMap>,
     handshake: Option<HandshakePacket>,
+    /// 握手响应里同批到达的其它包，交给 Socket 先消费。
+    pending: Vec<Packet>,
     on_error: OptionalCallback<String>,
     on_open: OptionalCallback<()>,
     on_close: OptionalCallback<()>,
@@ -52,6 +54,7 @@ impl ClientBuilder {
             headers: None,
             tls_config: None,
             handshake: None,
+            pending: Vec::new(),
             on_close: OptionalCallback::default(),
             on_data: OptionalCallback::default(),
             on_error: OptionalCallback::default(),
@@ -128,17 +131,15 @@ impl ClientBuilder {
 
         // 握手响应也按传输规则解；把整段响应直接喂给 serde_json，会在服务端
         // 顺手捎带其它包时报"尾随数据"。
-        let packet = transport
-            .decode(transport.poll(crate::DEFAULT_CONNECT_TIMEOUT)?)?
-            .into_iter()
-            .next()
-            .ok_or(Error::IncompletePacket())?;
-
-        if packet.packet_id != PacketId::Open {
-            return Err(Error::InvalidHandshake(format!("{:?}", packet.packet_id)));
+        // 首包必须是 Open，这条规则由 `HandshakePacket::try_from` 统一校验。
+        let mut packets = transport.decode(transport.poll(crate::DEFAULT_CONNECT_TIMEOUT)?)?;
+        if packets.is_empty() {
+            return Err(Error::IncompletePacket());
         }
-
-        let handshake: HandshakePacket = packet.try_into()?;
+        // 同批到达的其它包不能丢：它们和握手属于同一条连接，交给 Socket 先消费。
+        let first = packets.remove(0);
+        self.pending = packets;
+        let handshake: HandshakePacket = first.try_into()?;
 
         // update the base_url with the new sid
         url.query_pairs_mut().append_pair("sid", &handshake.sid[..]);
@@ -192,6 +193,7 @@ impl ClientBuilder {
             socket: InnerSocket::new(
                 transport.into(),
                 self.handshake.unwrap(),
+                std::mem::take(&mut self.pending),
                 self.on_close,
                 self.on_data,
                 self.on_error,
@@ -237,6 +239,7 @@ impl ClientBuilder {
                     socket: InnerSocket::new(
                         transport.into(),
                         self.handshake.unwrap(),
+                        std::mem::take(&mut self.pending),
                         self.on_close,
                         self.on_data,
                         self.on_error,
@@ -259,6 +262,7 @@ impl ClientBuilder {
                     socket: InnerSocket::new(
                         transport.into(),
                         self.handshake.unwrap(),
+                        std::mem::take(&mut self.pending),
                         self.on_close,
                         self.on_data,
                         self.on_error,

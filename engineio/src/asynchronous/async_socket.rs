@@ -28,6 +28,8 @@ pub struct Socket {
     last_ping: Arc<Mutex<Instant>>,
     last_pong: Arc<Mutex<Instant>>,
     connection_data: Arc<HandshakePacket>,
+    /// 握手响应里同批到达的其它包，先于新数据交给上层。
+    pending: Vec<Packet>,
     max_ping_timeout: u64,
     // Bellow are the fields that are only used when the async-callbacks feature is enabled.
     #[cfg(feature = "async-callbacks")]
@@ -46,6 +48,7 @@ impl Socket {
     pub(crate) fn new(
         transport: AsyncTransportType,
         handshake: HandshakePacket,
+        pending: Vec<Packet>,
         #[cfg(feature = "async-callbacks")] on_close: OptionalCallback<()>,
         #[cfg(feature = "async-callbacks")] on_data: OptionalCallback<Bytes>,
         #[cfg(feature = "async-callbacks")] on_error: OptionalCallback<String>,
@@ -62,6 +65,7 @@ impl Socket {
             last_ping: Arc::new(Mutex::new(Instant::now())),
             last_pong: Arc::new(Mutex::new(Instant::now())),
             connection_data: Arc::new(handshake),
+            pending,
             max_ping_timeout,
             #[cfg(feature = "async-callbacks")]
             on_close,
@@ -82,17 +86,21 @@ impl Socket {
         // SAFETY: Has valid handshake due to type
         self.connected.store(true, Ordering::Release);
 
+        // set the last ping to now and set the connected state
+        *self.last_ping.lock().await = Instant::now();
+
+        // emit a pong packet to keep trigger the ping cycle on the server
+        if let Err(error) = self.emit(Packet::new(PacketId::Pong, Bytes::new())).await {
+            // 第一次 Pong 都没发出去，连接并没有真的建立，别让状态停在已连接。
+            self.connected.store(false, Ordering::Release);
+            return Err(error);
+        }
+
         #[cfg(feature = "async-callbacks")]
         if let Some(on_open) = self.on_open.as_ref() {
             let on_open = on_open.clone();
             self.handle.spawn(async move { on_open(()).await });
         }
-
-        // set the last ping to now and set the connected state
-        *self.last_ping.lock().await = Instant::now();
-
-        // emit a pong packet to keep trigger the ping cycle on the server
-        self.emit(Packet::new(PacketId::Pong, Bytes::new())).await?;
 
         Ok(())
     }
@@ -136,12 +144,17 @@ impl Socket {
     /// underlying transport types.
     fn stream(
         mut transport: AsyncTransportType,
+        pending: Vec<Packet>,
     ) -> Pin<Box<impl Stream<Item = Result<Packet>> + 'static + Send>> {
         // `as_pin_box` 需要可变借用，解码规则则要看传输类型，所以先拷一份解析器。
         let decoder = transport.clone();
         // map the byte stream of the underlying transport
         // to a packet stream
         Box::pin(try_stream! {
+            // 握手同批到达的包先交付，顺序不能乱。
+            for packet in pending {
+                yield packet;
+            }
             for await payload in transport.as_pin_box() {
                 let payload = payload?;
                 // 与同步实现的 poll 一致：空响应不算报文，继续等下一帧。
@@ -156,18 +169,18 @@ impl Socket {
     }
 
     pub async fn disconnect(&self) -> Result<()> {
+        let result = self.emit(Packet::new(PacketId::Close, Bytes::new())).await;
+
+        // 发送失败只说明对端已经不在了，本地状态仍然要清掉。
+        self.connected.store(false, Ordering::Release);
+
         #[cfg(feature = "async-callbacks")]
         if let Some(on_close) = self.on_close.as_ref() {
             let on_close = on_close.clone();
             self.handle.spawn(async move { on_close(()).await });
         }
 
-        self.emit(Packet::new(PacketId::Close, Bytes::new()))
-            .await?;
-
-        self.connected.store(false, Ordering::Release);
-
-        Ok(())
+        result
     }
 
     /// Sends a packet to the server.
@@ -265,7 +278,7 @@ impl Socket {
         &'a self,
     ) -> Pin<Box<dyn Stream<Item = Result<Packet>> + Send + 'a>> {
         stream::unfold(
-            Self::stream(self.transport_raw.clone()),
+            Self::stream(self.transport_raw.clone(), self.pending.clone()),
             |mut stream| async {
                 // Wait for the next payload or until we should have received the next ping.
                 match tokio::time::timeout(

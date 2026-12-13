@@ -52,6 +52,8 @@ pub struct RawClient {
     close_notified: Arc<std::sync::atomic::AtomicBool>,
     /// 连接结束的原因，先发生的那一个生效，用于决定是否需要重连。
     close_reason: Arc<Mutex<Option<CloseReason>>>,
+    /// 当前线程是否正在执行用户回调；回调里调 `disconnect()` 时不能重入回调表。
+    in_callback: Arc<std::sync::atomic::AtomicBool>,
     // namespace, for multiplexing messages
     nsp: String,
     // Data send in the opening packet (commonly used as for auth)
@@ -79,6 +81,7 @@ impl RawClient {
             next_ack_id: Arc::new(AtomicI32::new(0)),
             close_notified: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             close_reason: Arc::new(Mutex::new(None)),
+            in_callback: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             auth,
         })
     }
@@ -161,15 +164,21 @@ impl RawClient {
     /// ```
     pub fn disconnect(&self) -> Result<()> {
         // 先把"用户主动断开"记下来：之后的底层关闭会报传输断开，
-        // 若让它先记上，自动重连就会把主动断开又接回去。
-        self.notify_close(CloseReason::IOClientDisconnect);
+        // 若让它先记上，自动重连就会把主动断开又接回去。这里只记账不发通知，
+        // 因为本方法可能正是从某个回调里调用的，发通知会重入回调表。
+        self.record_close_reason(CloseReason::IOClientDisconnect);
 
         let disconnect_packet =
             Packet::new(PacketId::Disconnect, self.nsp.clone(), None, None, 0, None);
 
         // TODO: logging
         let _ = self.socket.send(disconnect_packet);
-        self.socket.disconnect()
+        let result = self.socket.disconnect();
+
+        // 不在回调里时立刻发通知；在回调里时 `notify_close` 只记账，
+        // 通知留给轮询线程补发，避免重入回调表。
+        self.notify_close(CloseReason::IOClientDisconnect);
+        result
     }
 
     /// Sends a message to the server but `alloc`s an `ack` to check whether the
@@ -255,7 +264,10 @@ impl RawClient {
             match self.socket.poll() {
                 Err(err) => {
                     // 只有引擎层失败才算传输关闭；解码/协议错误不该触发自动重连。
-                    if matches!(err, Error::IncompleteResponseFromEngineIo(_)) {
+                    if matches!(
+                        err,
+                        Error::IncompleteResponseFromEngineIo(_) | Error::StoppedEngineIoSocket
+                    ) {
                         self.notify_close(CloseReason::TransportClose);
                     }
                     self.callback(&Event::Error, err.to_string())?;
@@ -284,13 +296,24 @@ impl RawClient {
         Iter { socket: self }
     }
 
+    /// 记下本次连接的结束原因，先发生的那一个生效。
+    fn record_close_reason(&self, reason: CloseReason) {
+        if let Ok(mut slot) = self.close_reason.lock() {
+            slot.get_or_insert(reason);
+        }
+    }
+
     /// 每个连接只通知一次关闭，原因取最先发生的那一个。
     fn notify_close(&self, reason: CloseReason) {
-        let recorded = match self.close_reason.lock() {
-            Ok(mut slot) => slot.get_or_insert(reason).clone(),
-            Err(_) => reason,
-        };
+        self.record_close_reason(reason.clone());
 
+        // 回调里调用 `disconnect()` 时我们已经持有回调表的锁，再进 `callback` 会自锁。
+        // 这种情况下只留原因，通知由轮询线程在连接收尾时补发。
+        if self.in_callback.load(std::sync::atomic::Ordering::Acquire) {
+            return;
+        }
+
+        let recorded = self.close_reason().unwrap_or(reason);
         if !self
             .close_notified
             .swap(true, std::sync::atomic::Ordering::AcqRel)
@@ -313,6 +336,18 @@ impl RawClient {
     }
 
     fn callback<P: Into<Payload>>(&self, event: &Event, payload: P) -> Result<()> {
+        // 标记"正在回调里"，让 `notify_close` 知道不能重入这张表。
+        struct InCallback<'a>(&'a std::sync::atomic::AtomicBool);
+        impl Drop for InCallback<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, std::sync::atomic::Ordering::Release);
+            }
+        }
+
+        self.in_callback
+            .store(true, std::sync::atomic::Ordering::Release);
+        let _guard = InCallback(&self.in_callback);
+
         let mut on = self.on.lock()?;
         let mut on_any = self.on_any.lock()?;
         let lock = on.deref_mut();

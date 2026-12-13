@@ -35,6 +35,8 @@ impl Socket {
     pub(crate) fn new(
         transport: TransportType,
         handshake: HandshakePacket,
+        // 握手响应里跟着的其它包，按顺序先于新数据交给上层。
+        pending: Vec<Packet>,
         on_close: OptionalCallback<()>,
         on_data: OptionalCallback<Bytes>,
         on_error: OptionalCallback<String>,
@@ -54,7 +56,7 @@ impl Socket {
             last_ping: Arc::new(Mutex::new(Instant::now())),
             last_pong: Arc::new(Mutex::new(Instant::now())),
             connection_data: Arc::new(handshake),
-            remaining_packets: Arc::new(RwLock::new(None)),
+            remaining_packets: Arc::new(RwLock::new(Some(pending.into_iter()))),
             max_ping_timeout,
         }
     }
@@ -65,28 +67,33 @@ impl Socket {
         // SAFETY: Has valid handshake due to type
         self.connected.store(true, Ordering::Release);
 
-        if let Some(on_open) = self.on_open.as_ref() {
-            spawn_scoped!(on_open(()));
-        }
-
         // set the last ping to now and set the connected state
         *self.last_ping.lock()? = Instant::now();
 
         // emit a pong packet to keep trigger the ping cycle on the server
-        self.emit(Packet::new(PacketId::Pong, Bytes::new()))?;
+        if let Err(error) = self.emit(Packet::new(PacketId::Pong, Bytes::new())) {
+            // 第一次 Pong 都没发出去，连接并没有真的建立，别让状态停在已连接。
+            self.connected.store(false, Ordering::Release);
+            return Err(error);
+        }
+
+        if let Some(on_open) = self.on_open.as_ref() {
+            spawn_scoped!(on_open(()));
+        }
 
         Ok(())
     }
 
     pub fn disconnect(&self) -> Result<()> {
-        if let Some(on_close) = self.on_close.as_ref() {
-            spawn_scoped!(on_close(()));
-        }
-
         // will not succeed when connection to the server is interrupted
         let _ = self.emit(Packet::new(PacketId::Close, Bytes::new()));
 
+        // 本地状态必须清掉：发送失败只说明对端已经不在了。
         self.connected.store(false, Ordering::Release);
+
+        if let Some(on_close) = self.on_close.as_ref() {
+            spawn_scoped!(on_close(()));
+        }
 
         Ok(())
     }

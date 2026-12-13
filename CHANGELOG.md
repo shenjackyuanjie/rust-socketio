@@ -79,6 +79,25 @@ The format is based on [Keep a Changelog], and this project adheres to
 - Ack expiry is still judged when the response is handled, not when it arrived: a response that was
   in flight may be ignored, and an expired entry is reclaimed lazily instead of through a timer. The
   official client fires an error callback from a timer instead; this crate stays silent, as before.
+- Packets batched with the handshake response in the same polling body are no longer dropped: the
+  builder keeps them and the socket dispatches them first, in order, before reading the transport.
+  The `Open` check now lives in `HandshakePacket::try_from`, so both clients reject a non-`Open`
+  first packet the same way.
+- A message with only its packet header (`4`) is now a valid empty `Message` on both transports,
+  matching what the encoder already produced for empty messages; a truly zero-byte fragment is
+  still rejected. The async stream no longer reports an incomplete packet for a fresh frame.
+- Reconnect budgeting is per failure instead of process-wide: each drop gets its own exponential
+  backoff window, so a connection that ran for hours still gets a full window on the first drop.
+  Attempts are counted in `u32` (a 255 limit no longer risks overflow), `disconnect()` cancels an
+  in-flight or backing-off reconnect in both clients, and a reconnect that never gets its
+  namespace `Connect` still counts against the limit.
+- Calling `disconnect()` from inside an event callback no longer deadlocks on the callback table:
+  the close reason is recorded first, the notification is deferred to the poll thread, and the
+  async driver copies the disconnect reason out of its lock before running the close callback.
+- `Engine.IO` `connect()` rolls `connected` back when the first `Pong` cannot be sent and only fires
+  `on_open` afterwards, while `disconnect()` always clears local state even if the close packet
+  fails. An attachment stream that ends early now reports a transport close instead of a malformed
+  packet, so the reconnect decision sees the truth.
 
 ## <a name="080">[0.8.0] - _Shared protocol decisions and behaviour parity_ </a>
 

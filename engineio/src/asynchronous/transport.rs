@@ -35,9 +35,7 @@ pub trait AsyncTransport: Stream<Item = Result<Bytes>> + Unpin {
     /// 默认按 polling 的批次规则拆 `\x1e`；websocket 一帧就是一个 packet，
     /// 必须覆盖成单包解析，否则二进制内容里的分隔符会被当成分帧。
     fn decode(&self, data: Bytes) -> Result<Vec<Packet>> {
-        Ok(crate::packet::Payload::decode(data, true)?
-            .into_iter()
-            .collect())
+        crate::packet::Payload::decode(data, true)
     }
 }
 

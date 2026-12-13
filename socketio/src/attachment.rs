@@ -45,7 +45,8 @@ impl AttachmentCollector {
     }
 }
 
-/// 附件没收齐连接就断了。
+/// 附件没收齐连接就断了：这是传输中断，不是报文格式问题，
+/// 调用方据此记传输关闭并走重连判定。
 pub(crate) fn incomplete_attachment() -> Error {
-    Error::IncompletePacket()
+    Error::StoppedEngineIoSocket
 }

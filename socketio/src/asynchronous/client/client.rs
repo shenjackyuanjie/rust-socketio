@@ -1,7 +1,10 @@
 use std::{
     ops::DerefMut,
     pin::Pin,
-    sync::{atomic::AtomicI32, Arc},
+    sync::{
+        atomic::{AtomicI32, Ordering},
+        Arc,
+    },
 };
 
 use backoff::{backoff::Backoff, ExponentialBackoffBuilder};
@@ -26,7 +29,7 @@ use crate::{
     CloseReason, Event, Payload,
 };
 
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 enum DisconnectReason {
     /// There is no known reason for the disconnect; likely a network error
     #[default]
@@ -93,6 +96,8 @@ pub struct Client {
     auth: Option<serde_json::Value>,
     builder: Arc<RwLock<ClientBuilder>>,
     disconnect_reason: Arc<RwLock<DisconnectReason>>,
+    /// 用户主动断开后置位，用来撤销在途的重连。
+    stop_requested: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Client {
@@ -109,6 +114,7 @@ impl Client {
             auth: builder.auth.clone(),
             builder: Arc::new(RwLock::new(builder)),
             disconnect_reason: Arc::new(RwLock::new(DisconnectReason::default())),
+            stop_requested: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         })
     }
 
@@ -147,6 +153,11 @@ impl Client {
         }
 
         let socket = builder.inner_create().await?;
+
+        // 建连期间用户可能已经要求停止，别把新连接发布出去。
+        if self.stop_requested.load(Ordering::Acquire) {
+            return Err(Error::ReconnectFailed());
+        }
 
         // New inner socket that can be connected
         let mut client_socket = self.socket.write().await;
@@ -190,7 +201,10 @@ impl Client {
                 // Drop the stream so we can once again use `socket_clone` as mutable
                 drop(stream);
 
-                let should_reconnect = match *(client_clone.disconnect_reason.read().await) {
+                // 先取出原因再 match：把读锁带进下面的 Close 回调，
+                // 回调里调 `disconnect()` 等写锁就会自锁。
+                let disconnect_reason = *client_clone.disconnect_reason.read().await;
+                let should_reconnect = match disconnect_reason {
                     DisconnectReason::Unknown => {
                         // If we disconnected for an unknown reason, the client might not have noticed
                         // the closure yet. Hence, fire a transport close event to notify it.
@@ -211,7 +225,7 @@ impl Client {
                 };
 
                 if should_reconnect {
-                    let mut reconnect_attempts = 0;
+                    let mut reconnect_attempts: u32 = 0;
                     let mut backoff = ExponentialBackoffBuilder::new()
                         .with_initial_interval(Duration::from_millis(reconnect_delay_min))
                         .with_max_interval(Duration::from_millis(reconnect_delay_max))
@@ -219,12 +233,16 @@ impl Client {
                     let mut reconnected = false;
 
                     loop {
+                        // 用户在退避期间调用了 `disconnect()`：不要再接回来。
+                        if client_clone.stop_requested.load(Ordering::Acquire) {
+                            break;
+                        }
                         if let Some(max_reconnect_attempts) = max_reconnect_attempts {
-                            reconnect_attempts += 1;
-                            if reconnect_attempts > max_reconnect_attempts {
+                            if reconnect_attempts >= u32::from(max_reconnect_attempts) {
                                 trace!("Max reconnect attempts reached without success");
                                 break;
                             }
+                            reconnect_attempts += 1;
                         }
                         match client_clone.reconnect().await {
                             Ok(_) => {
@@ -341,6 +359,8 @@ impl Client {
     /// }
     /// ```
     pub async fn disconnect(&self) -> Result<()> {
+        // 先置停止意图：退避中或正在建连的重连循环据此收手。
+        self.stop_requested.store(true, Ordering::Release);
         *(self.disconnect_reason.write().await) = DisconnectReason::Manual;
 
         let disconnect_packet =

@@ -91,6 +91,10 @@ pub struct HandshakePacket {
 impl TryFrom<Packet> for HandshakePacket {
     type Error = Error;
     fn try_from(packet: Packet) -> Result<HandshakePacket> {
+        // 握手响应必须是 Open 包；校验放在这里，两套客户端共用同一条规则。
+        if packet.packet_id != PacketId::Open {
+            return Err(Error::InvalidHandshake(packet.packet_id.to_string()));
+        }
         Ok(serde_json::from_slice(packet.data[..].as_ref())?)
     }
 }
@@ -123,10 +127,6 @@ impl TryFrom<Bytes> for Packet {
         } else {
             (*bytes.first().ok_or(Error::IncompletePacket())?).try_into()?
         };
-
-        if bytes.len() == 1 && packet_id == PacketId::Message {
-            return Err(Error::IncompletePacket());
-        }
 
         let data: Bytes = bytes.slice(1..);
 
@@ -170,9 +170,6 @@ impl Payload {
     pub(crate) fn decode(data: Bytes, batched: bool) -> Result<Vec<Packet>> {
         if batched {
             Ok(Payload::try_from(data)?.into_iter().collect())
-        } else if data.as_ref() == b"4" {
-            // WebSocket 上零长度消息（例如空附件）就是一帧只有包头。
-            Ok(vec![Packet::new(PacketId::Message, Bytes::new())])
         } else {
             Ok(vec![Packet::try_from(data)?])
         }
@@ -329,10 +326,15 @@ mod tests {
 
     #[test]
     fn test_packet_id_conversion_and_incompl_packet() -> Result<()> {
-        let sut = Packet::try_from(Bytes::from_static(b"4"));
-        assert!(sut.is_err());
-        let _sut = sut.unwrap_err();
-        assert!(matches!(Error::IncompletePacket, _sut));
+        // 只有包头、没有内容的消息是合法的空消息（空附件就长这样）。
+        let empty = Packet::try_from(Bytes::from_static(b"4")).unwrap();
+        assert_eq!(empty.packet_id, PacketId::Message);
+        assert!(empty.data.is_empty());
+        // 真正零字节的片段仍然非法。
+        assert!(matches!(
+            Packet::try_from(Bytes::new()).unwrap_err(),
+            Error::IncompletePacket()
+        ));
 
         assert_eq!(PacketId::MessageBinary.to_string(), "b");
 
@@ -386,8 +388,7 @@ mod tests {
 
         assert_eq!(
             packet,
-            HandshakePacket::try_from(Packet::new(PacketId::Message, Bytes::from(encoded)))
-                .unwrap()
+            HandshakePacket::try_from(Packet::new(PacketId::Open, Bytes::from(encoded))).unwrap()
         );
     }
 }

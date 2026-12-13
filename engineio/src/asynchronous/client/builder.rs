@@ -22,6 +22,8 @@ pub struct ClientBuilder {
     tls_config: Option<TlsConfig>,
     headers: Option<HeaderMap>,
     handshake: Option<HandshakePacket>,
+    /// 握手响应里同批到达的其它包，交给 Socket 先消费。
+    pending: Vec<Packet>,
     on_error: OptionalCallback<String>,
     on_open: OptionalCallback<()>,
     on_close: OptionalCallback<()>,
@@ -44,6 +46,7 @@ impl ClientBuilder {
             headers: None,
             tls_config: None,
             handshake: None,
+            pending: Vec::new(),
             on_close: OptionalCallback::default(),
             on_data: OptionalCallback::default(),
             on_error: OptionalCallback::default(),
@@ -132,13 +135,14 @@ impl ClientBuilder {
             .map_err(|_| Error::OpenTimeout())?
             .ok_or(Error::IncompletePacket())??;
 
-        // 同理，握手响应按传输规则解首包，而不是把整段当 JSON。
-        let handshake: HandshakePacket = transport
-            .decode(first)?
-            .into_iter()
-            .next()
-            .ok_or(Error::IncompletePacket())?
-            .try_into()?;
+        // 同理，握手响应按传输规则解；同批到达的其它包不能丢，交给 Socket 先消费。
+        let mut packets = transport.decode(first)?;
+        if packets.is_empty() {
+            return Err(Error::IncompletePacket());
+        }
+        let first = packets.remove(0);
+        self.pending = packets;
+        let handshake: HandshakePacket = first.try_into()?;
 
         // update the base_url with the new sid
         url.query_pairs_mut().append_pair("sid", &handshake.sid[..]);
@@ -194,6 +198,7 @@ impl ClientBuilder {
         Ok(Client::new(InnerSocket::new(
             transport.into(),
             self.handshake.unwrap(),
+            self.pending,
             self.on_close,
             self.on_data,
             self.on_error,
@@ -235,6 +240,7 @@ impl ClientBuilder {
                 Ok(Client::new(InnerSocket::new(
                     transport.into(),
                     self.handshake.unwrap(),
+                    self.pending,
                     self.on_close,
                     self.on_data,
                     self.on_error,
@@ -260,6 +266,7 @@ impl ClientBuilder {
                 Ok(Client::new(InnerSocket::new(
                     transport.into(),
                     self.handshake.unwrap(),
+                    self.pending,
                     self.on_close,
                     self.on_data,
                     self.on_error,

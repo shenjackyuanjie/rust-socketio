@@ -10,29 +10,25 @@ use crate::{
     Error,
 };
 pub(crate) use crate::{event::CloseReason, event::Event, payload::Payload};
-use backoff::ExponentialBackoff;
 use backoff::{backoff::Backoff, ExponentialBackoffBuilder};
 
 #[derive(Clone)]
 pub struct Client {
     builder: Arc<Mutex<ClientBuilder>>,
     client: Arc<RwLock<RawClient>>,
-    backoff: ExponentialBackoff,
+    /// 用户主动断开后置位，用来撤销在途的重连。
+    stop_requested: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Client {
     pub(crate) fn new(builder: ClientBuilder) -> Result<Self> {
         let builder_clone = builder.clone();
         let client = builder_clone.connect_raw()?;
-        let backoff = ExponentialBackoffBuilder::new()
-            .with_initial_interval(Duration::from_millis(builder.reconnect_delay_min))
-            .with_max_interval(Duration::from_millis(builder.reconnect_delay_max))
-            .build();
 
         let s = Self {
             builder: Arc::new(Mutex::new(builder)),
             client: Arc::new(RwLock::new(client)),
-            backoff,
+            stop_requested: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         };
         s.poll_callback();
 
@@ -159,6 +155,9 @@ impl Client {
     ///
     /// ```
     pub fn disconnect(&self) -> Result<()> {
+        // 先置停止意图：退避中或正在建连的重连循环据此收手。
+        self.stop_requested
+            .store(true, std::sync::atomic::Ordering::Release);
         let client = self.client.read()?;
         client.disconnect()
     }
@@ -166,26 +165,46 @@ impl Client {
     /// 重连直到换上新连接；未开启重连、次数用完或退避耗尽都返回错误，
     /// 让调用方结束而不是拿旧 client 继续空转。
     fn reconnect(&mut self) -> Result<()> {
-        let mut reconnect_attempts = 0;
-        let (reconnect, max_reconnect_attempts) = {
+        let mut reconnect_attempts: u32 = 0;
+        let (reconnect, max_reconnect_attempts, delay_min, delay_max) = {
             let builder = self.builder.lock()?;
-            (builder.reconnect, builder.max_reconnect_attempts)
+            (
+                builder.reconnect,
+                builder.max_reconnect_attempts,
+                builder.reconnect_delay_min,
+                builder.reconnect_delay_max,
+            )
         };
 
         if !reconnect {
             return Err(Error::ReconnectFailed());
         }
 
+        // 每次故障都从此刻重新给退避预算：复用进程级 backoff 的话，跑满其总时长上限后
+        // 第一次掉线就会立刻放弃，一次都不重试。
+        let mut backoff = ExponentialBackoffBuilder::new()
+            .with_initial_interval(Duration::from_millis(delay_min))
+            .with_max_interval(Duration::from_millis(delay_max))
+            .build();
+
         loop {
-            if let Some(max_reconnect_attempts) = max_reconnect_attempts {
-                reconnect_attempts += 1;
-                if reconnect_attempts > max_reconnect_attempts {
-                    return Err(Error::ReconnectFailed());
-                }
+            // 用户在退避期间调用了 `disconnect()`：不要再接回来。
+            if self
+                .stop_requested
+                .load(std::sync::atomic::Ordering::Acquire)
+            {
+                return Err(Error::ReconnectFailed());
             }
 
-            // 退避耗尽（总时长到上限）时也停下，别再紧密循环重试。
-            match self.backoff.next_backoff() {
+            if let Some(max_reconnect_attempts) = max_reconnect_attempts {
+                if reconnect_attempts >= u32::from(max_reconnect_attempts) {
+                    return Err(Error::ReconnectFailed());
+                }
+                reconnect_attempts += 1;
+            }
+
+            // 退避预算用完（总时长到上限）时也停下，别再紧密循环重试。
+            match backoff.next_backoff() {
                 Some(backoff) => std::thread::sleep(backoff),
                 None => return Err(Error::ReconnectFailed()),
             }
@@ -199,7 +218,19 @@ impl Client {
     fn do_reconnect(&self) -> Result<()> {
         let builder = self.builder.lock()?;
         let new_client = builder.clone().connect_raw()?;
+
+        // 建连期间用户可能已经要求停止，别把新连接发布出去。
+        if self
+            .stop_requested
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            let _ = new_client.disconnect();
+            return Err(Error::ReconnectFailed());
+        }
+
         let mut client = self.client.write()?;
+        // 旧连接上没等到响应的 ACK 不会再回来，换代前先摘掉。
+        client.clear_acks();
         *client = new_client;
 
         Ok(())
@@ -467,7 +498,7 @@ mod test {
         let socket = Client {
             builder: Arc::new(Mutex::new(builder)),
             client,
-            backoff: Default::default(),
+            stop_requested: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         };
 
         // 连接正常时迭代器是活的：断开再取下一个元素，应当直接结束而不是无限吐错。

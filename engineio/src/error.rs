@@ -54,7 +54,7 @@ pub enum Error {
     InvalidHeaderValueFromReqwest(#[from] reqwest::header::InvalidHeaderValue),
     #[error("The server did not send a PING packet in time")]
     PingTimeout(),
-    #[error("Timed out while opening the connection")]
+    #[error("Timed out while opening the connection or waiting for the server")]
     OpenTimeout(),
 }
 
