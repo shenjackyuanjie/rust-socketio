@@ -35,6 +35,8 @@ impl AttachmentCollector {
                 self.remaining -= 1;
                 Ok(())
             }
+            // 心跳和空包插在附件中途是正常的：既不能算一个附件，也不能当坏报文中断。
+            EnginePacketId::Ping | EnginePacketId::Noop | EnginePacketId::Upgrade => Ok(()),
             // 附件收一半服务端关了连接：这是传输中断，要按断链处理而不是当作坏报文。
             EnginePacketId::Close => Err(Error::StoppedEngineIoSocket),
             _ => Err(Error::InvalidAttachmentPacketType(packet.packet_id.into())),

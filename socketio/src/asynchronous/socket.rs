@@ -24,6 +24,8 @@ use std::{
 pub(crate) struct Socket {
     engine_client: Arc<EngineClient>,
     connected: Arc<AtomicBool>,
+    /// 一次 Socket.IO 包由"头 + 若干附件"多帧组成，必须成组发出。
+    send_lock: Arc<tokio::sync::Mutex<()>>,
     generator: StreamGenerator<Packet>,
 }
 
@@ -34,6 +36,7 @@ impl Socket {
         Ok(Socket {
             engine_client: Arc::new(engine_client.clone()),
             connected: connected.clone(),
+            send_lock: Arc::new(tokio::sync::Mutex::new(())),
             generator: StreamGenerator::new(Self::stream(engine_client, connected)),
         })
     }
@@ -67,6 +70,9 @@ impl Socket {
         if !self.is_engineio_connected() || !self.connected.load(Ordering::Acquire) {
             return Err(Error::IllegalActionBeforeOpen());
         }
+
+        // 头与附件必须连续发出：两个并发请求交错会让对端按错误的顺序重组附件。
+        let _sending = self.send_lock.lock().await;
 
         // the packet, encoded as an engine.io message packet
         let engine_packet = EnginePacket::new(EnginePacketId::Message, Bytes::from(&packet));
