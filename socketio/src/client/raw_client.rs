@@ -278,10 +278,13 @@ impl RawClient {
                 Err(err) => {
                     // 这条连接不能再用：后续 `emit` 直接报错，不再登记永远等不到的 ACK。
                     self.socket.mark_closed();
-                    // 只有引擎层失败才算传输关闭；解码/协议错误不该触发自动重连。
+                    self.clear_acks();
+                    // 缺失附件和引擎层失败都可能是传输中断；其它协议错误不重连。
                     if matches!(
                         err,
-                        Error::IncompleteResponseFromEngineIo(_) | Error::StoppedEngineIoSocket
+                        Error::IncompleteResponseFromEngineIo(_)
+                            | Error::StoppedEngineIoSocket
+                            | Error::AttachmentTimeout
                     ) {
                         self.notify_close(CloseReason::TransportClose);
                     }
@@ -452,34 +455,21 @@ impl RawClient {
             return Ok(());
         };
 
-        if let Some(ref payload) = socket_packet.data {
-            ack.callback.deref_mut()(Payload::from(payload.to_owned()), self.clone());
+        let payload = match socket_packet.packet_type {
+            PacketId::BinaryAck => Some(socket_packet.binary_payload()?),
+            _ => socket_packet.data.clone().map(Payload::from),
+        };
+        if let Some(payload) = payload {
+            ack.callback.deref_mut()(payload, self.clone());
         }
-
-        if let Some(ref attachments) = socket_packet.attachments {
-            if let Some(payload) = attachments.first() {
-                ack.callback.deref_mut()(Payload::Binary(payload.to_owned()), self.clone());
-            }
-        }
-
         Ok(())
     }
 
     /// Handles a binary event.
     #[inline]
     fn handle_binary_event(&self, packet: &Packet) -> Result<()> {
-        let event = if let Some(string_data) = &packet.data {
-            string_data.replace('\"', "").into()
-        } else {
-            Event::Message
-        };
-
-        if let Some(attachments) = &packet.attachments {
-            if let Some(binary_payload) = attachments.first() {
-                self.callback(&event, Payload::Binary(binary_payload.to_owned()))?;
-            }
-        }
-        Ok(())
+        let (event, payload) = packet.binary_event()?;
+        self.callback(&event, payload)
     }
 
     /// A method that parses a packet and eventually calls the corresponding
@@ -844,7 +834,7 @@ mod test {
             Packet::new(
                 PacketId::BinaryEvent,
                 nsp.clone(),
-                None,
+                Some(r#"[{"_placeholder":true,"num":0}]"#.to_owned()),
                 None,
                 1,
                 Some(vec![Bytes::from_static(&[4, 5, 6])]),
@@ -860,7 +850,7 @@ mod test {
             Packet::new(
                 PacketId::BinaryEvent,
                 nsp.clone(),
-                Some("\"test\"".to_owned()),
+                Some(r#"["test",{"_placeholder":true,"num":0}]"#.to_owned()),
                 None,
                 1,
                 Some(vec![Bytes::from_static(&[1, 2, 3])]),

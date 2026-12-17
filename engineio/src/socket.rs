@@ -95,6 +95,18 @@ impl Socket {
         Ok(())
     }
 
+    pub(crate) fn disconnect_with_timeout(&self, timeout: Duration) -> Result<()> {
+        if !self.connected.swap(false, Ordering::AcqRel) {
+            return Ok(());
+        }
+        let deadline = Instant::now()
+            .checked_add(timeout)
+            .ok_or(Error::WriteTimeout())?;
+        let result = self.write(Packet::new(PacketId::Close, Bytes::new()), Some(deadline));
+        self.handle_close();
+        result
+    }
+
     /// Sends a packet to the server.
     pub fn emit(&self, packet: Packet) -> Result<()> {
         if !self.connected.load(Ordering::Acquire) {

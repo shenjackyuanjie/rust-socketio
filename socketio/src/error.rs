@@ -44,6 +44,8 @@ pub enum Error {
     IncompleteResponseFromEngineIo(#[from] rust_engineio::Error),
     #[error("Invalid packet type while reading attachments")]
     InvalidAttachmentPacketType(u8),
+    #[error("Timed out waiting for Socket.IO binary attachments")]
+    AttachmentTimeout,
     #[error("Underlying Engine.IO connection has closed")]
     StoppedEngineIoSocket,
     #[error("Socket.IO namespace rejected the connection: {0}")]

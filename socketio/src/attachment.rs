@@ -1,7 +1,12 @@
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use bytes::Bytes;
+use serde_json::{json, Value};
+use std::time::Duration;
 
-use crate::{error::Result, packet::Packet, Error};
+use crate::{error::Result, packet::Packet, Error, Payload};
 use rust_engineio::packet::PacketId as EnginePacketId;
+
+pub(crate) const ATTACHMENT_TIMEOUT: Duration = rust_engineio::DEFAULT_CONNECT_TIMEOUT;
 
 /// 收集一条 Socket.IO 报文声明的二进制附件。
 ///
@@ -30,7 +35,7 @@ impl AttachmentCollector {
     /// 收下一条 Engine.IO 报文，类型不对时报错。
     pub(crate) fn push(&mut self, packet: rust_engineio::Packet) -> Result<()> {
         match packet.packet_id {
-            EnginePacketId::MessageBinary | EnginePacketId::Message => {
+            EnginePacketId::MessageBinary => {
                 self.attachments.push(packet.data);
                 self.remaining -= 1;
                 Ok(())
@@ -47,6 +52,53 @@ impl AttachmentCollector {
     pub(crate) fn finish(self, packet: &mut Packet) {
         packet.attachments = Some(self.attachments);
     }
+}
+
+/// 按原索引重建参数；单个纯二进制参数继续使用已有的 `Payload::Binary`。
+pub(crate) fn reconstruct(mut args: Vec<Value>, attachments: &[Bytes]) -> Result<Payload> {
+    if let [arg] = args.as_slice() {
+        if let Some(bytes) = resolve_placeholder(arg, attachments)? {
+            return Ok(Payload::Binary(bytes.clone()));
+        }
+    }
+    for arg in &mut args {
+        restore_value(arg, attachments)?;
+    }
+    Ok(Payload::Text(args))
+}
+
+fn resolve_placeholder<'a>(value: &Value, attachments: &'a [Bytes]) -> Result<Option<&'a Bytes>> {
+    if value.get("_placeholder").and_then(Value::as_bool) != Some(true) {
+        return Ok(None);
+    }
+    value
+        .get("num")
+        .and_then(Value::as_u64)
+        .and_then(|num| usize::try_from(num).ok())
+        .and_then(|index| attachments.get(index))
+        .map(Some)
+        .ok_or(Error::InvalidPacket())
+}
+
+fn restore_value(value: &mut Value, attachments: &[Bytes]) -> Result<()> {
+    if let Some(bytes) = resolve_placeholder(value, attachments)? {
+        *value = json!({"type": "Buffer", "base64": STANDARD.encode(bytes)});
+    } else {
+        match value {
+            Value::Array(values) => {
+                for value in values {
+                    restore_value(value, attachments)?;
+                }
+            }
+            Value::Object(values) => {
+                for value in values.values_mut() {
+                    restore_value(value, attachments)?;
+                }
+            }
+            _ => (),
+        }
+    }
+    Ok(())
 }
 
 /// 附件没收齐连接就断了：这是传输中断，不是报文格式问题，

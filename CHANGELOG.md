@@ -56,6 +56,11 @@ The format is based on [Keep a Changelog], and this project adheres to
   `connect_raw_confirmed(timeout)`：发出 CONNECT 后，在期限内等待目标命名空间，
   区分服务端拒绝与超时。既有 `connect` 保留发送即返回的行为。两种客户端收到目标
   命名空间的 CONNECT_ERROR 后都停止收包并清除待确认的 ACK，不再自动重试该拒绝。
+- 同步与异步客户端按占位符重建二进制事件和 ACK 的全部参数，ACK 回调仅执行一次。
+  单个纯二进制参数仍是 `Payload::Binary`；混合或嵌套参数是 `Payload::Text`，
+  其中二进制值为 `{"type":"Buffer","base64":"…"}`。
+- 二进制附件共用 15 秒接收期限；心跳不重置期限，普通文本帧不再被误收为附件。
+  缺附件或组包中断时结束该连接。Engine.IO 保留 WebSocket 原生二进制帧的 `MessageBinary` 类型。
 - Engine.IO WebSocket 文本写入在本地拒绝无效 UTF-8 时会返回错误，但保留连接。
 
 ## <a name="081">[0.8.1] - _Protocol framing, reconnect state machine and ACK lifetime_ </a>

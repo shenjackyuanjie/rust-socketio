@@ -16,7 +16,7 @@ pub enum PacketId {
     Ping,
     Pong,
     Message,
-    // A type of message that is base64 encoded
+    // A binary message: raw in WebSocket, base64 in polling
     MessageBinary,
     Upgrade,
     Noop,
@@ -161,6 +161,10 @@ impl From<Packet> for Bytes {
 #[derive(Debug, Clone)]
 pub(crate) struct Payload(Vec<Packet>);
 
+// Private marker between WebSocket frame extraction and Engine.IO decoding.
+// It cannot be the first byte of a UTF-8 WebSocket text frame.
+pub(crate) const RAW_WEBSOCKET_BINARY: u8 = 0xff;
+
 impl Payload {
     // see https://en.wikipedia.org/wiki/Delimiter#ASCII_delimited_text
     const SEPARATOR: char = '\x1e';
@@ -173,6 +177,8 @@ impl Payload {
     pub(crate) fn decode(data: Bytes, batched: bool) -> Result<Vec<Packet>> {
         if batched {
             Ok(Payload::try_from(data)?.into_iter().collect())
+        } else if data.first() == Some(&RAW_WEBSOCKET_BINARY) {
+            Ok(vec![Packet::new(PacketId::MessageBinary, data.slice(1..))])
         } else {
             Ok(vec![Packet::try_from(data)?])
         }

@@ -1,5 +1,5 @@
 use super::generator::StreamGenerator;
-use crate::attachment::{incomplete_attachment, AttachmentCollector};
+use crate::attachment::{incomplete_attachment, AttachmentCollector, ATTACHMENT_TIMEOUT};
 use crate::{
     error::Result,
     packet::{Packet, PacketId},
@@ -179,7 +179,12 @@ impl Socket {
                     if packet.packet_id == EnginePacketId::Message
                         || packet.packet_id == EnginePacketId::MessageBinary
                     {
-                        let packet = Self::handle_engineio_packet(packet, client.clone()).await?;
+                        let packet = Self::handle_engineio_packet(packet, client.clone()).await;
+                        if packet.is_err() {
+                            is_connected.store(false, Ordering::Release);
+                            let _ = client.disconnect().await;
+                        }
+                        let packet = packet?;
                         let ended = packet.nsp == *namespace
                             && matches!(packet.packet_type, PacketId::Disconnect | PacketId::ConnectError);
                         if ended {
@@ -199,13 +204,23 @@ impl Socket {
         packet: EnginePacket,
         mut client: EngineClient,
     ) -> Result<Packet> {
+        if packet.packet_id == EnginePacketId::MessageBinary {
+            return Err(Error::InvalidPacket());
+        }
         let mut socket_packet = Packet::try_from(&packet.data)?;
 
         // Only handle attachments if there are any
         if socket_packet.attachment_count > 0 {
+            let deadline = tokio::time::Instant::now() + ATTACHMENT_TIMEOUT;
             let mut collector = AttachmentCollector::new(socket_packet.attachment_count);
             while collector.wants_more() {
-                let next = client.next().await.ok_or_else(incomplete_attachment)??;
+                if tokio::time::Instant::now() >= deadline {
+                    return Err(Error::AttachmentTimeout);
+                }
+                let next = tokio::time::timeout_at(deadline, client.next())
+                    .await
+                    .map_err(|_| Error::AttachmentTimeout)?
+                    .ok_or_else(incomplete_attachment)??;
                 collector.push(next)?;
             }
             collector.finish(&mut socket_packet);

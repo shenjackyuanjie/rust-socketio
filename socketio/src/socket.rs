@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use std::{fmt::Debug, sync::atomic::Ordering};
 
 use super::{event::Event, payload::Payload};
-use crate::attachment::{incomplete_attachment, AttachmentCollector};
+use crate::attachment::{incomplete_attachment, AttachmentCollector, ATTACHMENT_TIMEOUT};
 
 /// Handles communication in the `socket.io` protocol.
 #[derive(Clone, Debug)]
@@ -140,7 +140,18 @@ impl Socket {
                     if packet.packet_id == EnginePacketId::Message
                         || packet.packet_id == EnginePacketId::MessageBinary
                     {
-                        let packet = self.handle_engineio_packet(packet, deadline)?;
+                        let packet = match self.handle_engineio_packet(packet, deadline) {
+                            Ok(packet) => packet,
+                            Err(error) => {
+                                self.mark_closed();
+                                if deadline.is_none() {
+                                    let _ = self
+                                        .engine_client
+                                        .disconnect_with_timeout(Duration::from_secs(1));
+                                }
+                                return Err(error);
+                            }
+                        };
                         self.handle_socketio_packet(&packet);
                         return Ok(Some(packet));
                     } else {
@@ -175,15 +186,26 @@ impl Socket {
         packet: EnginePacket,
         deadline: Option<Instant>,
     ) -> Result<Packet> {
+        if packet.packet_id == EnginePacketId::MessageBinary {
+            return Err(Error::InvalidPacket());
+        }
         let mut socket_packet = Packet::try_from(&packet.data)?;
 
         // Only handle attachments if there are any
         if socket_packet.attachment_count > 0 {
             let mut collector = AttachmentCollector::new(socket_packet.attachment_count);
+            let attachment_deadline = Instant::now() + ATTACHMENT_TIMEOUT;
+            let deadline = deadline.unwrap_or(attachment_deadline);
+            let read_deadline = deadline.min(attachment_deadline);
             while collector.wants_more() {
-                let next = self
-                    .poll_engineio(deadline)?
-                    .ok_or_else(incomplete_attachment)?;
+                let next = match self.poll_engineio(Some(read_deadline)) {
+                    Err(rust_engineio::Error::ReadDeadline())
+                        if attachment_deadline <= deadline =>
+                    {
+                        return Err(Error::AttachmentTimeout);
+                    }
+                    result => result?.ok_or_else(incomplete_attachment)?,
+                };
                 collector.push(next)?;
             }
             collector.finish(&mut socket_packet);

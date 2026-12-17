@@ -154,6 +154,46 @@ async fn sync_confirmation_has_a_deadline_even_with_engineio_heartbeats() {
     ));
 }
 
+async fn send_binary(peer: &mut Peer, data: &[u8]) {
+    timeout(WAIT, peer.send(Message::binary(data.to_vec())))
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
+async fn sync_does_not_consume_a_text_event_as_a_missing_attachment() {
+    let (listener, address) = listener().await;
+    let (report, mut reports) = mpsc::unbounded_channel();
+    let err = report.clone();
+    let dial = tokio::task::spawn_blocking(move || {
+        rust_socketio::ClientBuilder::new(address)
+            .transport_type(TransportType::Websocket)
+            .reconnect(false)
+            .on_any(move |event, _payload, _| report.send(event).unwrap())
+            .on(Event::Error, move |_, _| err.send(Event::Error).unwrap())
+            .connect()
+            .unwrap()
+    });
+    let mut peer = handshake(listener).await;
+    let client = timeout(WAIT, dial).await.unwrap().unwrap();
+    send(
+        &mut peer,
+        r#"452-["partial",{"_placeholder":true,"num":0},{"_placeholder":true,"num":1}]"#,
+    )
+    .await;
+    send_binary(&mut peer, &[0, 0x1e, 0xff]).await;
+    send(&mut peer, r#"42["notAnAttachment",true]"#).await;
+    assert_eq!(recv(&mut peer).await, Message::text("1"));
+    assert_eq!(
+        timeout(WAIT, reports.recv()).await.unwrap(),
+        Some(Event::Error)
+    );
+    tokio::task::spawn_blocking(move || assert!(client.emit("afterClose", json!(null)).is_err()))
+        .await
+        .unwrap();
+}
+
 #[cfg(feature = "async")]
 mod asynchronous {
     use super::*;
@@ -220,6 +260,112 @@ mod asynchronous {
         assert_eq!(recv(&mut peer).await, Message::text("1"));
         assert_eq!(timeout(WAIT, reports.recv()).await.unwrap(), None);
         assert!(client.emit("afterRejection", json!(null)).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn mixed_binary_events_and_acks_keep_argument_order_and_deliver_once() {
+        let (listener, address) = listener().await;
+        let (received, mut reports) = mpsc::unbounded_channel();
+        let event = received.clone();
+        let done = received.clone();
+        let peer = tokio::spawn(async move {
+            let mut peer = handshake(listener).await;
+            assert_eq!(
+                recv(&mut peer).await,
+                Message::text(r#"420["request",null]"#)
+            );
+            send(&mut peer, r#"452-["file\"ready",{"nested":{"_placeholder":true,"num":1}}, {"_placeholder":true,"num":0}, "label"]"#).await;
+            send_binary(&mut peer, &[0, 0x1e, 0xff]).await;
+            send_binary(&mut peer, &[]).await;
+            send(&mut peer, r#"462-0["accepted", {"_placeholder":true,"num":1}, [{"_placeholder":true,"num":0}]]"#).await;
+            send_binary(&mut peer, &[7]).await;
+            send_binary(&mut peer, &[8]).await;
+            send(&mut peer, r#"430["duplicate ACK"]"#).await;
+            send(&mut peer, r#"42["done"]"#).await;
+            assert_eq!(recv(&mut peer).await, Message::text("41"));
+            assert_eq!(recv(&mut peer).await, Message::text("1"));
+        });
+        let client = ClientBuilder::new(address)
+            .transport_type(TransportType::Websocket)
+            .on("file\"ready", move |payload, _| {
+                event.send(payload).unwrap();
+                async {}.boxed()
+            })
+            .on("done", move |payload, _| {
+                done.send(payload).unwrap();
+                async {}.boxed()
+            })
+            .connect()
+            .await
+            .unwrap();
+        client
+            .emit_with_ack("request", json!(null), WAIT, move |payload, _| {
+                received.send(payload).unwrap();
+                async {}.boxed()
+            })
+            .await
+            .unwrap();
+        for expected in [
+            Payload::Text(vec![
+                json!({"nested":{"type":"Buffer","base64":""}}),
+                json!({"type":"Buffer","base64":"AB7/"}),
+                json!("label"),
+            ]),
+            Payload::Text(vec![
+                json!("accepted"),
+                json!({"type":"Buffer","base64":"CA=="}),
+                json!([{"type":"Buffer","base64":"Bw=="}]),
+            ]),
+            Payload::Text(vec![]),
+        ] {
+            assert_eq!(
+                timeout(WAIT, reports.recv()).await.unwrap().unwrap(),
+                expected
+            );
+        }
+        timeout(WAIT, client.disconnect()).await.unwrap().unwrap();
+        peer.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn attachment_deadline_is_not_reset_by_partial_progress_or_heartbeats() {
+        let (listener, address) = listener().await;
+        let (failed, mut failures) = mpsc::unbounded_channel();
+        let dial = tokio::spawn(
+            ClientBuilder::new(address)
+                .transport_type(TransportType::Websocket)
+                .reconnect(false)
+                .on(Event::Error, move |payload, _| {
+                    failed.send(payload).unwrap();
+                    async {}.boxed()
+                })
+                .connect(),
+        );
+        let mut peer = handshake(listener).await;
+        let client = timeout(WAIT, dial).await.unwrap().unwrap().unwrap();
+        send(
+            &mut peer,
+            r#"452-["partial",{"_placeholder":true,"num":0},{"_placeholder":true,"num":1}]"#,
+        )
+        .await;
+        send(&mut peer, "2").await;
+        assert_eq!(recv(&mut peer).await, Message::text("3"));
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(10)).await;
+        tokio::time::resume();
+        send_binary(&mut peer, &[1]).await;
+        send(&mut peer, "2").await;
+        assert_eq!(recv(&mut peer).await, Message::text("3"));
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(6)).await;
+        tokio::time::resume();
+        assert_eq!(recv(&mut peer).await, Message::text("1"));
+        let payload = timeout(WAIT, failures.recv()).await.unwrap().unwrap();
+        assert!(
+            matches!(payload, Payload::Text(values) if values[0].as_str().unwrap().contains("binary attachments"))
+        );
+        assert!(client.emit("afterClose", json!(null)).await.is_err());
+        timeout(WAIT, client.disconnect()).await.unwrap().unwrap();
     }
 
     #[tokio::test]

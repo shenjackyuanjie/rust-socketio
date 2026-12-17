@@ -9,7 +9,10 @@ use crate::transports::{PollingTransport, WebsocketSecureTransport, WebsocketTra
 use crate::{TlsConfig, ENGINE_IO_VERSION};
 use bytes::Bytes;
 use std::convert::TryInto;
-use std::{fmt::Debug, time::Instant};
+use std::{
+    fmt::Debug,
+    time::{Duration, Instant},
+};
 use url::Url;
 
 /// An engine.io client that allows interaction with the connected engine.io
@@ -313,6 +316,12 @@ impl Client {
     /// Disconnects the connection.
     pub fn disconnect(&self) -> Result<()> {
         self.socket.disconnect()
+    }
+
+    /// 仅供上层协议在无法继续解码时关闭连接。
+    #[doc(hidden)]
+    pub fn disconnect_with_timeout(&self, timeout: Duration) -> Result<()> {
+        self.socket.disconnect_with_timeout(timeout)
     }
 
     /// Sends a packet to the server.

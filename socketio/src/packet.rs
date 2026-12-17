@@ -47,6 +47,33 @@ impl Packet {
         Error::NamespaceRejected(self.data.clone().unwrap_or_default())
     }
 
+    pub(crate) fn binary_payload(&self) -> Result<Payload> {
+        let args = self.arguments()?;
+        crate::attachment::reconstruct(args, self.attachments.as_deref().unwrap_or_default())
+    }
+
+    pub(crate) fn binary_event(&self) -> Result<(Event, Payload)> {
+        let mut args = self.arguments()?;
+        let event = match args.first() {
+            Some(serde_json::Value::String(name)) => {
+                let event = Event::from(name.as_str());
+                args.remove(0);
+                event
+            }
+            Some(_) => Event::Message,
+            None => return Err(Error::IncompletePacket()),
+        };
+        let payload =
+            crate::attachment::reconstruct(args, self.attachments.as_deref().unwrap_or_default())?;
+        Ok((event, payload))
+    }
+
+    fn arguments(&self) -> Result<Vec<serde_json::Value>> {
+        Ok(serde_json::from_str(
+            self.data.as_deref().ok_or(Error::IncompletePacket())?,
+        )?)
+    }
+
     /// Returns a packet for a payload, could be used for both binary and non binary
     /// events and acks. Convenience method.
     #[inline]
@@ -62,7 +89,10 @@ impl Packet {
                 // 响应"，用在这里会让服务端找不到对应的 event。
                 PacketId::BinaryEvent,
                 nsp.to_owned(),
-                Some(serde_json::Value::String(event.into()).to_string()),
+                Some(
+                    serde_json::json!([String::from(event), {"_placeholder": true, "num": 0}])
+                        .to_string(),
+                ),
                 id,
                 1,
                 Some(vec![bin_data]),
@@ -176,19 +206,7 @@ impl From<&Packet> for Bytes {
             let _ = write!(buffer, "{id}");
         }
 
-        if packet.attachments.is_some() {
-            let num = packet.attachment_count - 1;
-
-            // check if an event type is present
-            if let Some(event_type) = packet.data.as_ref() {
-                let _ = write!(
-                    buffer,
-                    "[{event_type},{{\"_placeholder\":true,\"num\":{num}}}]",
-                );
-            } else {
-                let _ = write!(buffer, "[{{\"_placeholder\":true,\"num\":{num}}}]");
-            }
-        } else if let Some(data) = packet.data.as_ref() {
+        if let Some(data) = packet.data.as_ref() {
             buffer.push_str(data);
         }
 
@@ -251,24 +269,7 @@ impl TryFrom<&Bytes> for Packet {
         // validate json
         serde_json::from_str::<IgnoredAny>(payload).map_err(Error::InvalidJson)?;
 
-        match packet.packet_type {
-            PacketId::BinaryAck | PacketId::BinaryEvent => {
-                if payload.starts_with('[') && payload.ends_with(']') {
-                    payload = &payload[1..payload.len() - 1];
-                }
-
-                let mut str = payload.replace("{\"_placeholder\":true,\"num\":0}", "");
-
-                if str.ends_with(',') {
-                    str.pop();
-                }
-
-                if !str.is_empty() {
-                    packet.data = Some(str);
-                }
-            }
-            _ => packet.data = Some(payload.to_string()),
-        }
+        packet.data = Some(payload.to_string());
 
         Ok(packet)
     }
@@ -404,7 +405,7 @@ mod test {
             Packet::new(
                 PacketId::BinaryEvent,
                 "/".to_owned(),
-                Some(String::from("\"hello\"")),
+                Some(String::from(r#"["hello",{"_placeholder":true,"num":0}]"#)),
                 None,
                 1,
                 None,
@@ -422,7 +423,9 @@ mod test {
             Packet::new(
                 PacketId::BinaryEvent,
                 "/admin".to_owned(),
-                Some(String::from("\"project:delete\"")),
+                Some(String::from(
+                    r#"["project:delete",{"_placeholder":true,"num":0}]"#
+                )),
                 Some(456),
                 1,
                 None,
@@ -438,7 +441,7 @@ mod test {
             Packet::new(
                 PacketId::BinaryAck,
                 "/admin".to_owned(),
-                None,
+                Some(String::from(r#"[{"_placeholder":true,"num":0}]"#)),
                 Some(456),
                 1,
                 None,
@@ -553,7 +556,7 @@ mod test {
         let packet = Packet::new(
             PacketId::BinaryEvent,
             "/".to_owned(),
-            Some(String::from("\"hello\"")),
+            Some(String::from(r#"["hello",{"_placeholder":true,"num":0}]"#)),
             None,
             1,
             Some(vec![Bytes::from_static(&[1, 2, 3])]),
@@ -569,7 +572,9 @@ mod test {
         let packet = Packet::new(
             PacketId::BinaryEvent,
             "/admin".to_owned(),
-            Some(String::from("\"project:delete\"")),
+            Some(String::from(
+                r#"["project:delete",{"_placeholder":true,"num":0}]"#,
+            )),
             Some(456),
             1,
             Some(vec![Bytes::from_static(&[1, 2, 3])]),
@@ -585,7 +590,7 @@ mod test {
         let packet = Packet::new(
             PacketId::BinaryAck,
             "/admin".to_owned(),
-            None,
+            Some(String::from(r#"[{"_placeholder":true,"num":0}]"#)),
             Some(456),
             1,
             Some(vec![Bytes::from_static(&[3, 2, 1])]),
@@ -616,7 +621,7 @@ mod test {
             Packet {
                 packet_type: PacketId::BinaryEvent,
                 nsp: "namespace".to_owned(),
-                data: Some("\"test_event\"".to_owned()),
+                data: Some(r#"["test_event",{"_placeholder":true,"num":0}]"#.to_owned()),
                 id: None,
                 attachment_count: 1,
                 attachments: Some(vec![Bytes::from_static(&[0, 4, 9])])

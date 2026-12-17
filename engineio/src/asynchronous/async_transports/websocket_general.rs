@@ -91,8 +91,8 @@ impl AsyncWebsocketGeneralTransport {
             Message::Text(str) => Ok(Some(Bytes::from(str))),
             Message::Binary(data) => {
                 let mut msg = BytesMut::with_capacity(data.len() + 1);
-                // 补上 Engine.IO 的 message 前缀，让整帧能被 `Packet::try_from` 直接解析。
-                msg.put_u8(u8::from(PacketId::Message) + b'0');
+                // 保留 WebSocket 二进制类型，同时避免在内部先编码再解码 base64。
+                msg.put_u8(crate::packet::RAW_WEBSOCKET_BINARY);
                 msg.put(data.as_ref());
                 Ok(Some(msg.freeze()))
             }

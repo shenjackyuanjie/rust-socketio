@@ -5,6 +5,10 @@ use bytes::Bytes;
 /// data in the [`Bytes`] type that represents the payload or of the type
 /// `Payload::Text`, which holds the JSON values of the event arguments. The enum
 /// is used for both representing data that's sent and data that's received.
+/// A received binary event or acknowledgement with just one binary argument
+/// uses `Binary`. When there are multiple or nested arguments, `Text` preserves
+/// the argument structure and represents each binary value as
+/// `{"type":"Buffer","base64":"…"}` (standard Base64).
 #[derive(Debug, PartialEq, Eq, Clone)]
 pub enum Payload {
     Binary(Bytes),
