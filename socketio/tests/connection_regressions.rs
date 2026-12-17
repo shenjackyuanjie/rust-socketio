@@ -196,15 +196,19 @@ mod asynchronous {
                     continue;
                 }
             };
-            let response = format!(
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}",
-                response.len()
-            );
-            timeout(WAIT, stream.write_all(response.as_bytes()))
-                .await
-                .unwrap()
-                .unwrap();
+            respond(&mut stream, response).await;
         }
+    }
+
+    async fn respond(stream: &mut TcpStream, response: &str) {
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}",
+            response.len()
+        );
+        timeout(WAIT, stream.write_all(response.as_bytes()))
+            .await
+            .unwrap()
+            .unwrap();
     }
 
     async fn read_request(stream: TcpStream) -> Option<(TcpStream, bool, Vec<u8>)> {
@@ -253,6 +257,163 @@ mod asynchronous {
         })
         .await
         .expect("等待 POST 超时")
+    }
+
+    type GatedPost = (Vec<u8>, oneshot::Sender<()>);
+
+    async fn gated_polling(
+        listener: TcpListener,
+        mut ping_once: bool,
+        observed: mpsc::UnboundedSender<GatedPost>,
+    ) {
+        let mut opened = false;
+        let mut connected = false;
+        let mut pending = Vec::new();
+        loop {
+            let (stream, _) = listener.accept().await.unwrap();
+            let Some((mut stream, get, body)) = timeout(WAIT, read_request(stream)).await.unwrap()
+            else {
+                continue;
+            };
+            let response = match (get, opened, connected) {
+                (true, false, _) => {
+                    opened = true;
+                    ENGINE_OPEN
+                }
+                (false, _, false) => {
+                    assert!(matches!(body.as_slice(), b"3" | b"40"));
+                    connected = body == b"40";
+                    "ok"
+                }
+                (true, _, _) if ping_once => {
+                    ping_once = false;
+                    "2"
+                }
+                (true, _, _) => {
+                    pending.push(stream);
+                    continue;
+                }
+                (false, _, true) => {
+                    let (release, wait) = oneshot::channel();
+                    observed.send((body, release)).unwrap();
+                    timeout(WAIT, wait).await.unwrap().unwrap();
+                    "ok"
+                }
+            };
+            respond(&mut stream, response).await;
+        }
+    }
+
+    async fn gate_post(
+        requests: &mut mpsc::UnboundedReceiver<GatedPost>,
+        expected: &[u8],
+    ) -> oneshot::Sender<()> {
+        let (body, gate) = timeout(WAIT, requests.recv())
+            .await
+            .unwrap()
+            .expect("测试服务提前退出");
+        assert_eq!(
+            String::from_utf8_lossy(&body),
+            String::from_utf8_lossy(expected)
+        );
+        gate
+    }
+
+    async fn finish_gated(
+        client: &rust_socketio::asynchronous::Client,
+        requests: &mut mpsc::UnboundedReceiver<GatedPost>,
+        peer: tokio::task::JoinHandle<()>,
+    ) {
+        let (closed, ()) = tokio::join!(timeout(WAIT, client.disconnect()), async {
+            gate_post(requests, b"41").await.send(()).unwrap();
+            gate_post(requests, b"1").await.send(()).unwrap();
+        });
+        closed.unwrap().unwrap();
+        peer.abort();
+        assert!(timeout(WAIT, peer)
+            .await
+            .unwrap()
+            .unwrap_err()
+            .is_cancelled());
+    }
+
+    #[tokio::test]
+    async fn cancelled_post_waiting_for_pong_is_not_sent() {
+        let (listener, address) = listener().await;
+        let (observed, mut requests) = mpsc::unbounded_channel();
+        let peer = tokio::spawn(gated_polling(listener, true, observed));
+        let client = polling_client(address).await;
+        let pong = gate_post(&mut requests, b"3").await;
+        let (capture, released) = oneshot::channel::<()>();
+
+        // 当前线程运行时只有在可运行任务都已让出后才推进虚拟时间。
+        // Pong 已占用写锁，此次超时前，业务发送任务会先轮询到写锁排队。
+        tokio::time::pause();
+        assert!(timeout(
+            Duration::from_millis(1),
+            client.emit_with_ack(
+                "cancelled",
+                json!(null),
+                Duration::from_secs(60),
+                move |_, _| {
+                    let _keep_captured = &capture;
+                    async { panic!("已取消请求不应收到 ACK") }.boxed()
+                },
+            )
+        )
+        .await
+        .is_err());
+        tokio::time::resume();
+
+        pong.send(()).unwrap();
+        let (sent, ()) = tokio::join!(
+            timeout(WAIT, client.emit("afterPong", json!(null))),
+            async {
+                gate_post(&mut requests, br#"42["afterPong",null]"#)
+                    .await
+                    .send(())
+                    .unwrap();
+            }
+        );
+        sent.unwrap().unwrap();
+        assert!(
+            timeout(WAIT, released).await.unwrap().is_err(),
+            "主动关闭前应已释放取消请求的 ACK"
+        );
+        finish_gated(&client, &mut requests, peer).await;
+    }
+
+    #[tokio::test]
+    async fn dropping_started_binary_send_preserves_attachments_and_order() {
+        use std::{
+            future::{poll_fn, Future},
+            task::Poll,
+        };
+
+        let (listener, address) = listener().await;
+        let (observed, mut requests) = mpsc::unbounded_channel();
+        let peer = tokio::spawn(gated_polling(listener, false, observed));
+        let client = polling_client(address).await;
+
+        let mut upload = Box::pin(client.emit("upload", vec![0u8, 0x1e, 0xff]));
+        let header = tokio::select! {
+            gate = gate_post(&mut requests, br#"451-["upload",{"_placeholder":true,"num":0}]"#) => gate,
+            result = &mut upload => panic!("首帧尚未确认：{result:?}"),
+        };
+        drop(upload);
+        let mut later = Box::pin(client.emit("afterUpload", json!(null)));
+        assert!(poll_fn(|cx| Poll::Ready(later.as_mut().poll(cx)))
+            .await
+            .is_pending());
+        header.send(()).unwrap();
+
+        gate_post(&mut requests, b"bAB7/").await.send(()).unwrap();
+        gate_post(&mut requests, br#"42["afterUpload",null]"#)
+            .await
+            .send(())
+            .unwrap();
+        timeout(WAIT, later).await.unwrap().unwrap();
+        finish_gated(&client, &mut requests, peer).await;
     }
 
     #[tokio::test]

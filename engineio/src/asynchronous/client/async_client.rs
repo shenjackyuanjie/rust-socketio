@@ -49,6 +49,17 @@ impl Client {
         self.socket.emit(packet).await
     }
 
+    /// 仅供上层客户端使用。持有传输写锁时同步检查谓词；返回 `false` 表示未写入。
+    /// 谓词必须简短，且不能获取其他生命周期锁或调用用户回调。
+    #[doc(hidden)]
+    pub async fn emit_if(
+        &self,
+        packet: Packet,
+        should_send: impl FnOnce() -> bool,
+    ) -> Result<bool> {
+        self.socket.emit_if(packet, should_send).await
+    }
+
     /// Static method that returns a generator for each element of the stream.
     fn stream(
         socket: InnerSocket,

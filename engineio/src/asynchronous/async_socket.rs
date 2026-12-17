@@ -94,7 +94,7 @@ impl Socket {
 
         // emit a pong packet to keep trigger the ping cycle on the server
         // 首次 Pong 发成功才算真的连上：失败或被取消时不能留下"已连接"的假状态。
-        self.write(Packet::new(PacketId::Pong, Bytes::new()))
+        self.write_if(Packet::new(PacketId::Pong, Bytes::new()), || true)
             .await?;
 
         // A concurrent disconnect must not be overwritten by a successful write.
@@ -195,25 +195,34 @@ impl Socket {
 
         timeout(
             CLOSE_TIMEOUT,
-            self.write_packet(Packet::new(PacketId::Close, Bytes::new())),
+            self.write_packet_if(Packet::new(PacketId::Close, Bytes::new()), || true),
         )
         .await
         .map_err(|_| Error::WriteTimeout())?
+        .map(|_| ())
     }
 
     /// Sends a packet to the server.
     pub async fn emit(&self, packet: Packet) -> Result<()> {
+        self.emit_if(packet, || true).await.map(|_| ())
+    }
+
+    pub(super) async fn emit_if(
+        &self,
+        packet: Packet,
+        should_send: impl FnOnce() -> bool,
+    ) -> Result<bool> {
         if !self.is_connected() {
             let error = Error::IllegalActionBeforeOpen();
             self.call_error_callback(format!("{}", error));
             return Err(error);
         }
 
-        self.write(packet).await
+        self.write_if(packet, should_send).await
     }
 
-    // Includes the transport mutex and the first Pong, not just the syscall.
-    async fn write(&self, packet: Packet) -> Result<()> {
+    // 写入期限包含等待传输锁；首个 Pong 也走此路径。
+    async fn write_if(&self, packet: Packet, should_send: impl FnOnce() -> bool) -> Result<bool> {
         let is_websocket_text = packet.packet_id != PacketId::MessageBinary
             && matches!(
                 self.transport_raw,
@@ -222,7 +231,7 @@ impl Socket {
         let result = tokio::select! {
             biased;
             _ = self.closed() => return Err(Error::IllegalActionBeforeOpen()),
-            result = timeout(crate::DEFAULT_CONNECT_TIMEOUT, self.write_packet(packet)) => {
+            result = timeout(crate::DEFAULT_CONNECT_TIMEOUT, self.write_packet_if(packet, should_send)) => {
                 result.unwrap_or(Err(Error::WriteTimeout()))
             }
         };
@@ -237,7 +246,11 @@ impl Socket {
         result
     }
 
-    async fn write_packet(&self, packet: Packet) -> Result<()> {
+    async fn write_packet_if(
+        &self,
+        packet: Packet,
+        should_send: impl FnOnce() -> bool,
+    ) -> Result<bool> {
         let is_binary = packet.packet_id == PacketId::MessageBinary;
 
         // send a post request with the encoded payload as body
@@ -249,7 +262,12 @@ impl Socket {
         };
 
         let lock = self.transport.lock().await;
-        lock.as_transport().emit(data, is_binary).await
+        // 获得传输写锁后才做最终判断，避免心跳占锁期间已取消的请求迟发。
+        if !should_send() {
+            return Ok(false);
+        }
+        lock.as_transport().emit(data, is_binary).await?;
+        Ok(true)
     }
 
     /// Calls the error callback with a given message.

@@ -39,8 +39,8 @@ rust_engineio = { version = "0.8.1", path = "../engineio", default-features = fa
 
 [dev-dependencies.tokio]
 version = "1.54.2"
-# we need the `#[tokio::test]` macro
-features = ["macros", "rt-multi-thread"]
+# Tokio 测试宏和确定性截止时间。
+features = ["macros", "rt-multi-thread", "test-util"]
 
 [features]
 default = ["native-tls"]

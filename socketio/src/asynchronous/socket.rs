@@ -73,7 +73,7 @@ impl Socket {
     pub(super) async fn send_if(
         &self,
         packet: Packet,
-        should_send: impl FnOnce() -> bool,
+        should_send: impl Fn() -> bool,
     ) -> Result<()> {
         if !self.is_engineio_connected() || !self.connected.load(Ordering::Acquire) {
             return Err(Error::IllegalActionBeforeOpen());
@@ -82,7 +82,7 @@ impl Socket {
         // 头与附件必须连续发出：两个并发请求交错会让对端按错误的顺序重组附件。
         let _sending = self.send_lock.lock().await;
 
-        // 拿到发送锁后检查连接与调用者状态，取消的包不写入任何一帧。
+        // 第一轮复查避免已取消的请求继续排队；真正提交首帧前还会再查。
         if !self.is_engineio_connected()
             || !self.connected.load(Ordering::Acquire)
             || !should_send()
@@ -92,8 +92,19 @@ impl Socket {
 
         // the packet, encoded as an engine.io message packet
         let engine_packet = EnginePacket::new(EnginePacketId::Message, Bytes::from(&packet));
-        self.engine_client.emit(engine_packet).await?;
+        let sent = self
+            .engine_client
+            .emit_if(engine_packet, || {
+                self.is_engineio_connected()
+                    && self.connected.load(Ordering::Acquire)
+                    && should_send()
+            })
+            .await?;
+        if !sent {
+            return Err(Error::IllegalActionBeforeOpen());
+        }
 
+        // 首帧已提交，取消调用方也不能截断后续附件。
         if let Some(attachments) = packet.attachments {
             for attachment in attachments {
                 let engine_packet = EnginePacket::new(EnginePacketId::MessageBinary, attachment);
