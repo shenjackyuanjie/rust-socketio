@@ -1,4 +1,7 @@
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::{
+    sync::atomic::{AtomicI32, Ordering},
+    time::Duration,
+};
 
 /// 分配下一个 ACK id：单调递增，到达 `i32::MAX` 后回绕到 0。
 ///
@@ -19,8 +22,12 @@ pub(crate) fn next_ack_id(next_ack_id: &AtomicI32) -> i32 {
 pub(crate) trait AckEntry {
     fn id(&self) -> i32;
 
+    fn remaining(&self) -> Duration;
+
     /// 已经超过请求方给的期限：此时再收到响应也不会回调。
-    fn is_expired(&self) -> bool;
+    fn is_expired(&self) -> bool {
+        self.remaining().is_zero()
+    }
 }
 
 /// 清掉已经超时的 ACK。
@@ -28,6 +35,19 @@ pub(crate) trait AckEntry {
 /// 没有这一步，一直等不到响应的请求会永久留在表里，长跑进程越积越多。
 pub(crate) fn prune_expired<T: AckEntry>(acks: &mut Vec<T>) {
     acks.retain(|ack| !ack.is_expired());
+}
+
+/// Reapers drop callbacks after releasing the queue lock.
+pub(crate) fn extract_expired<T: AckEntry>(acks: &mut Vec<T>) -> Vec<T> {
+    acks.extract_if(.., |ack| ack.is_expired()).collect()
+}
+
+pub(crate) fn next_expiry<T: AckEntry>(acks: &[T]) -> Option<Duration> {
+    // Bound the timer input even if the caller supplied a duration near Duration::MAX.
+    acks.iter()
+        .map(|ack| ack.remaining())
+        .min()
+        .map(|wait| wait.min(Duration::from_secs(3600)))
 }
 
 /// 取走指定 id 的 ACK；已经超时的先被清掉，当作不存在。

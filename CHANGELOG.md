@@ -72,7 +72,8 @@ The format is based on [Keep a Changelog], and this project adheres to
 
 - 每条入站 Socket.IO 二进制报文最多接收 10 个附件，与 Socket.IO 4.8.4 默认解析器一致。
 - 同步客户端由关闭原因选用相应的重连开关，`reconnect(false)` 只禁用传输错误重连。
-- 异步发送在调用方放弃结果时清理尚未交付的 ACK；已提交的二进制组仍完整发送。
+- 同步与异步客户端在 ACK 到期时释放待确认的回调，即使连接没有业务流量。
+  异步发送在调用方放弃结果时也清理尚未交付的 ACK；已提交的二进制组仍完整发送。
 - 尚不支持 Socket.IO 连接状态恢复（`pid` / offset）、WebSocket `permessage-deflate` 与 WebTransport；这些是服务端的可选功能。
 - CI 测试服务升级至 Socket.IO 4.8.4 / Engine.IO 6.6.13，Node.js 26 下通过提交的 npm 锁文件复现。
 

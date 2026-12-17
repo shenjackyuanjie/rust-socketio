@@ -21,7 +21,7 @@ impl crate::ack::AckEntry for Ack {
         self.id
     }
 
-    fn is_expired(&self) -> bool {
-        self.time_started.elapsed() >= self.timeout
+    fn remaining(&self) -> Duration {
+        self.timeout.saturating_sub(self.time_started.elapsed())
     }
 }

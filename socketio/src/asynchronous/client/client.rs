@@ -10,7 +10,7 @@ use log::{error, trace};
 use rust_engineio::header::{HeaderMap, HeaderValue};
 use tokio::{
     runtime::Handle,
-    sync::{oneshot, watch, OwnedRwLockReadGuard, RwLock},
+    sync::{oneshot, watch, Notify, OwnedRwLockReadGuard, RwLock},
     time::{sleep, timeout, Duration, Instant},
 };
 
@@ -106,7 +106,13 @@ pub struct Client {
 
 type SocketSlot = RwLock<Option<InnerSocket>>;
 type SocketLease = OwnedRwLockReadGuard<Option<InnerSocket>, InnerSocket>;
-type AckTable = Arc<RwLock<Vec<Ack>>>;
+type AckTable = Arc<PendingAcks>;
+
+#[derive(Default)]
+struct PendingAcks {
+    entries: RwLock<Vec<Ack>>,
+    changed: Notify,
+}
 
 /// A one-shot acknowledgement for an event sent by the server.
 /// It may be moved to another task, but it cannot outlive its connection or be reused.
@@ -145,7 +151,7 @@ impl Client {
         Ok(Client {
             socket: Arc::new(RwLock::new(Some(socket))),
             nsp: builder.namespace.to_owned(),
-            outstanding_acks: Arc::new(RwLock::new(Vec::new())),
+            outstanding_acks: Arc::new(PendingAcks::default()),
             next_ack_id: Arc::new(AtomicI32::new(0)),
             auth: builder.auth.clone(),
             builder: Arc::new(RwLock::new(builder)),
@@ -240,8 +246,13 @@ impl Client {
             });
             self.runtime.spawn(async move {
                 if let Some(driver) = driver {
-                    if let Err(err) = driver.await {
-                        error!("Socket.IO driver exited unexpectedly: {err}");
+                    tokio::select! {
+                        result = driver => {
+                            if let Err(err) = result {
+                                error!("Socket.IO driver exited unexpectedly: {err}");
+                            }
+                        }
+                        _ = client.expire_acks() => unreachable!("ACK expiry runs until the driver exits"),
                     }
                 }
                 client.stop.send_replace(true);
@@ -250,6 +261,27 @@ impl Client {
             });
             completion
         })
+    }
+
+    async fn expire_acks(&self) {
+        let table = &self.outstanding_acks;
+        loop {
+            let (expired, wait) = {
+                let mut entries = table.entries.write().await;
+                (
+                    crate::ack::extract_expired(&mut entries),
+                    crate::ack::next_expiry(&entries),
+                )
+            };
+            drop(expired);
+            match wait {
+                Some(wait) => tokio::select! {
+                    _ = sleep(wait) => {},
+                    _ = table.changed.notified() => {},
+                },
+                None => table.changed.notified().await,
+            }
+        }
     }
 
     async fn run_driver(&mut self) {
@@ -357,7 +389,7 @@ impl Client {
     async fn take_socket(&self) -> Option<InnerSocket> {
         // Lock order: socket -> ACKs. No concurrent emit can register an ACK on a retired socket.
         let mut socket = self.socket.write().await;
-        self.outstanding_acks.write().await.clear();
+        self.outstanding_acks.entries.write().await.clear();
         socket.take()
     }
 
@@ -593,9 +625,8 @@ impl Client {
                         return Err(Error::IllegalActionBeforeOpen());
                     }
                     if let (Some(acks), Some(ack)) = (&registry, entry.take()) {
-                        let mut acks = acks.write().await;
-                        crate::ack::prune_expired(&mut *acks);
-                        acks.push(ack);
+                        acks.entries.write().await.push(ack);
+                        acks.changed.notify_one();
                     }
                     // 首帧提交前检查取消，已经提交的发送仍需完整写完附件。
                     lease.send_if(packet, || !reply.is_closed() && !*stop.borrow()).await
@@ -603,7 +634,8 @@ impl Client {
             };
             let cleanup = async move {
                 if let (Some(acks), Some(id)) = (registry, id) {
-                    acks.write().await.retain(|ack| ack.id != id);
+                    acks.entries.write().await.retain(|ack| ack.id != id);
+                    acks.changed.notify_one();
                 }
             };
             if sent.is_err() {
@@ -658,7 +690,9 @@ impl Client {
             return Ok(());
         };
         // 超时的条目在 `take` 里已经被清掉，能取出来的一定还在期限内。
-        let Some(mut ack) = crate::ack::take(&mut *self.outstanding_acks.write().await, id) else {
+        let ack = crate::ack::take(&mut *self.outstanding_acks.entries.write().await, id);
+        self.outstanding_acks.changed.notify_one();
+        let Some(mut ack) = ack else {
             return Ok(());
         };
 
@@ -738,7 +772,7 @@ impl Client {
                 }
                 PacketId::ConnectError => {
                     *self.disconnect_reason.write().await = DisconnectReason::Rejected;
-                    self.outstanding_acks.write().await.clear();
+                    self.outstanding_acks.entries.write().await.clear();
                     self.callback(&Event::Error, packet.namespace_rejection().to_string())
                         .await?;
                     if let Some(socket) = self.socket.read().await.as_ref() {
@@ -892,6 +926,20 @@ mod test {
                 Payload::from(expected)
             );
         }
+        let (capture, released) = tokio::sync::oneshot::channel::<()>();
+        client
+            .emit_with_ack(
+                "noAck",
+                json!(null),
+                Duration::from_millis(100),
+                move |_, _| {
+                    let _keep_capture = &capture;
+                    async { panic!("fixture does not acknowledge this event") }.boxed()
+                },
+            )
+            .await?;
+        assert!(timeout(wait, released).await.unwrap().is_err());
+
         client.emit("requestAttachments", json!(10)).await?;
         let ten = timeout(wait, reports.recv()).await.unwrap().unwrap();
         assert!(matches!(ten, Payload::Text(values) if values.len() == 10));

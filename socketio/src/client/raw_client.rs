@@ -9,7 +9,7 @@ use crate::error::Result;
 use std::collections::HashMap;
 use std::ops::DerefMut;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::Duration;
 use std::time::Instant;
 
@@ -32,8 +32,77 @@ impl crate::ack::AckEntry for Ack {
         self.id
     }
 
-    fn is_expired(&self) -> bool {
-        self.time_started.elapsed() >= self.timeout
+    fn remaining(&self) -> Duration {
+        self.timeout.saturating_sub(self.time_started.elapsed())
+    }
+}
+
+#[derive(Default)]
+struct PendingAcks {
+    state: Mutex<AckState>,
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct AckState {
+    entries: Vec<Ack>,
+    reaping: bool,
+}
+
+impl PendingAcks {
+    fn insert(self: &Arc<Self>, ack: Ack) -> Result<()> {
+        let mut state = self.state.lock()?;
+        if !state.reaping {
+            let table = self.clone();
+            std::thread::Builder::new()
+                .name("socketio-ack-expiry".into())
+                .spawn(move || table.expire())?;
+            state.reaping = true;
+        }
+        state.entries.push(ack);
+        self.changed.notify_one();
+        Ok(())
+    }
+
+    fn expire(&self) {
+        let Ok(mut state) = self.state.lock() else {
+            return;
+        };
+        loop {
+            let expired = crate::ack::extract_expired(&mut state.entries);
+            if !expired.is_empty() {
+                // Captures are user-owned; releasing them must not hold the table lock.
+                drop(state);
+                drop(expired);
+                let Ok(next) = self.state.lock() else { return };
+                state = next;
+                continue;
+            }
+            let Some(wait) = crate::ack::next_expiry(&state.entries) else {
+                state.reaping = false;
+                return;
+            };
+            let Ok((next, _)) = self.changed.wait_timeout(state, wait) else {
+                return;
+            };
+            state = next;
+        }
+    }
+
+    fn take(&self, id: i32) -> Result<Option<Ack>> {
+        let mut state = self.state.lock()?;
+        let ack = crate::ack::take(&mut state.entries, id);
+        self.changed.notify_one();
+        Ok(ack)
+    }
+
+    fn clear(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            let entries = std::mem::take(&mut state.entries);
+            drop(state);
+            self.changed.notify_one();
+            drop(entries);
+        }
     }
 }
 
@@ -46,7 +115,7 @@ pub struct RawClient {
     socket: Arc<InnerSocket>,
     on: Arc<Mutex<HashMap<Event, Callback<SocketEventCallback>>>>,
     on_any: Arc<Mutex<Option<Callback<SocketAnyCallback>>>>,
-    outstanding_acks: Arc<Mutex<Vec<Ack>>>,
+    outstanding_acks: Arc<PendingAcks>,
     next_ack_id: Arc<AtomicI32>,
     /// 传输层关闭只通知一次，避免重复调用关闭回调。
     close_notified: Arc<std::sync::atomic::AtomicBool>,
@@ -100,7 +169,7 @@ impl RawClient {
             nsp: namespace.into(),
             on,
             on_any,
-            outstanding_acks: Arc::new(Mutex::new(Vec::new())),
+            outstanding_acks: Arc::new(PendingAcks::default()),
             next_ack_id: Arc::new(AtomicI32::new(0)),
             close_notified: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             close_reason: Arc::new(Mutex::new(None)),
@@ -275,20 +344,13 @@ impl RawClient {
             callback: Callback::<SocketCallback>::new(callback),
         };
 
-        // 只在这段里持锁：顺手清掉已超时的条目，再登记本次请求。
-        {
-            let mut outstanding_acks = self.outstanding_acks.lock()?;
-            crate::ack::prune_expired(&mut *outstanding_acks);
-            outstanding_acks.push(ack);
-        }
+        self.outstanding_acks.insert(ack)?;
 
         // 发送是阻塞调用，别握着 ACK 表：否则同一时刻到达的其它响应会被
         // 堵在这里，等到取锁时已经过期。
         if let Err(err) = self.socket.send(socket_packet) {
             // 请求没发出去就不会有响应，立刻把这条摘掉。
-            if let Ok(mut outstanding_acks) = self.outstanding_acks.lock() {
-                outstanding_acks.retain(|ack| ack.id != id);
-            }
+            let _ = self.outstanding_acks.take(id);
             return Err(err);
         }
         Ok(())
@@ -404,9 +466,7 @@ impl RawClient {
     /// 连接彻底结束时摘掉待确认的 ACK：这些回调再也不会被调用，
     /// 留着还会让回调闭包与 client 互相持有而无法释放。
     pub(crate) fn clear_acks(&self) {
-        if let Ok(mut outstanding_acks) = self.outstanding_acks.lock() {
-            outstanding_acks.clear();
-        }
+        self.outstanding_acks.clear();
     }
 
     /// 返回本次连接的结束原因；连接还在跑时返回 `None`。
@@ -480,7 +540,7 @@ impl RawClient {
         // 超时的条目在 `take` 里已经被清掉，能取出来的一定还在期限内。
         // 官方实现同样在超时后直接丢弃 ack id：
         // https://github.com/socketio/socket.io-client/blob/main/lib/socket.ts#L467-L495
-        let Some(mut ack) = crate::ack::take(&mut *self.outstanding_acks.lock()?, id) else {
+        let Some(mut ack) = self.outstanding_acks.take(id)? else {
             return Ok(());
         };
 
@@ -1010,6 +1070,21 @@ mod test {
             server_acks.recv_timeout(wait).unwrap(),
             Payload::from("binary")
         );
+        let (capture, released) = mpsc::channel::<()>();
+        client.emit_with_ack(
+            "noAck",
+            json!(null),
+            Duration::from_millis(100),
+            move |_, _| {
+                let _keep_capture = &capture;
+                panic!("fixture does not acknowledge this event");
+            },
+        )?;
+        assert_eq!(
+            released.recv_timeout(wait),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        );
+
         client.emit("serverDisconnect", json!(null))?;
         // A namespace disconnect uses its own switch even if transport retries are disabled.
         connections.recv_timeout(wait).unwrap();
