@@ -73,15 +73,14 @@ impl AsyncWebsocketGeneralTransport {
     }
 
     pub(crate) async fn emit(&self, data: Bytes, is_binary_att: bool) -> Result<()> {
-        let mut sender = self.sender.lock().await;
-
         let message = if is_binary_att {
             Message::binary(data)
         } else {
+            // 这是本地校验；失败时没有接触 WebSocket 发送端。
             Message::text(Utf8Bytes::try_from(data)?)
         };
 
-        sender.send(message).await?;
+        self.sender.lock().await.send(message).await?;
 
         Ok(())
     }

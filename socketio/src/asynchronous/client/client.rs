@@ -1,7 +1,7 @@
 use std::{
     ops::DerefMut,
     pin::Pin,
-    sync::{atomic::AtomicI32, Arc},
+    sync::{atomic::AtomicI32, Arc, OnceLock},
 };
 
 use backoff::{backoff::Backoff, ExponentialBackoffBuilder};
@@ -9,8 +9,8 @@ use futures_util::{future::BoxFuture, stream, Stream, StreamExt};
 use log::{error, trace};
 use rust_engineio::header::{HeaderMap, HeaderValue};
 use tokio::{
-    sync::{watch, Mutex, RwLock},
-    task::JoinHandle,
+    runtime::Handle,
+    sync::{oneshot, watch, OwnedRwLockReadGuard, RwLock},
     time::{sleep, timeout, Duration, Instant},
 };
 
@@ -98,7 +98,8 @@ pub struct Client {
     builder: Arc<RwLock<ClientBuilder>>,
     disconnect_reason: Arc<RwLock<DisconnectReason>>,
     stop: Arc<watch::Sender<bool>>,
-    driver: Arc<Mutex<Option<JoinHandle<()>>>>,
+    runtime: Handle,
+    completion: Arc<OnceLock<watch::Receiver<bool>>>,
 }
 
 impl Client {
@@ -116,7 +117,8 @@ impl Client {
             builder: Arc::new(RwLock::new(builder)),
             disconnect_reason: Arc::new(RwLock::new(DisconnectReason::default())),
             stop: Arc::new(watch::channel(false).0),
-            driver: Arc::new(Mutex::new(None)),
+            runtime: Handle::current(),
+            completion: Arc::new(OnceLock::new()),
         })
     }
 
@@ -170,8 +172,42 @@ impl Client {
         Ok(())
     }
 
-    /// 启动并持有接收与重连任务。
-    pub(crate) async fn poll_stream(&self) {
+    /// 启动接收与重连任务；收尾只由监督任务执行。
+    pub(crate) fn poll_stream(&self) {
+        self.start_supervisor(true);
+    }
+
+    fn start_supervisor(&self, start_driver: bool) -> &watch::Receiver<bool> {
+        self.completion.get_or_init(|| {
+            let (complete, completion) = watch::channel(false);
+            let client = self.clone();
+            let driver = start_driver.then(|| {
+                let mut driver = client.clone();
+                let stop = driver.stop.clone();
+                self.runtime
+                    .spawn(DRIVER_STOP.scope(stop.clone(), async move {
+                        tokio::select! {
+                            biased;
+                            _ = Self::wait_for_stop(&stop) => {},
+                            _ = driver.run_driver() => {},
+                        }
+                    }))
+            });
+            self.runtime.spawn(async move {
+                if let Some(driver) = driver {
+                    if let Err(err) = driver.await {
+                        error!("Socket.IO driver exited unexpectedly: {err}");
+                    }
+                }
+                client.stop.send_replace(true);
+                client.finish().await;
+                complete.send_replace(true);
+            });
+            completion
+        })
+    }
+
+    async fn run_driver(&mut self) {
         let builder = self.builder.read().await;
         let reconnect_delay_min = builder.reconnect_delay_min;
         let reconnect_delay_max = builder.reconnect_delay_max;
@@ -180,20 +216,14 @@ impl Client {
         let reconnect_on_disconnect = builder.reconnect_on_disconnect;
         drop(builder);
 
-        let mut client = self.clone();
-        let stop = self.stop.clone();
-        *self.driver.lock().await =
-            Some(tokio::spawn(DRIVER_STOP.scope(stop.clone(), async move {
-                tokio::select! {
-                    biased;
-                    _ = Self::wait_for_stop(&stop) => {},
-                    _ = client.drive(
-                        reconnect, reconnect_on_disconnect, max_reconnect_attempts,
-                        reconnect_delay_min, reconnect_delay_max,
-                    ) => {},
-                }
-                client.finish().await;
-            })));
+        self.drive(
+            reconnect,
+            reconnect_on_disconnect,
+            max_reconnect_attempts,
+            reconnect_delay_min,
+            reconnect_delay_max,
+        )
+        .await;
     }
 
     async fn drive(
@@ -339,15 +369,8 @@ impl Client {
         E: Into<Event>,
         D: Into<Payload>,
     {
-        tokio::select! {
-            biased;
-            _ = Self::wait_for_stop(&self.stop) => Err(Error::IllegalActionBeforeOpen()),
-            result = async {
-                let socket = self.socket.read().await;
-                socket.as_ref().ok_or(Error::IllegalActionBeforeOpen())?
-                    .emit(&self.nsp, event.into(), data.into()).await
-            } => result,
-        }
+        let packet = Packet::new_from_payload(data.into(), event.into(), &self.nsp, None)?;
+        self.send_request(packet, None).await
     }
 
     /// 停止客户端，并在有限时间内尽力通知服务端。
@@ -395,18 +418,12 @@ impl Client {
             return Ok(());
         }
 
-        let mut driver = self.driver.lock().await;
-        if let Some(task) = driver.as_mut() {
-            // Retain the handle even if this caller cancels its wait.
-            let result = task.await;
-            *driver = None;
-            if let Err(err) = result {
-                error!("Socket.IO driver exited unexpectedly: {err}");
-                self.finish().await;
-            }
-        } else {
-            self.finish().await;
-        }
+        // connect_manual 没有驱动；它仍与普通连接共用一个收尾任务。
+        let mut completion = self.start_supervisor(false).clone();
+        completion
+            .wait_for(|complete| *complete)
+            .await
+            .map_err(|_| Error::StoppedEngineIoSocket)?;
         Ok(())
     }
 
@@ -483,35 +500,54 @@ impl Client {
             callback: Callback::<DynAsyncCallback>::new(callback),
         };
 
-        // 登记与发送必须在同一把 socket 读锁内完成，锁序统一为 socket → ACK 表：
-        // 否则这边刚登记，重连线程可能先清表再换上新连接，请求在新连接上发出去
-        // 却永远等不到回调。
-        let socket = self.socket.read().await;
-        let socket = socket.as_ref().ok_or(Error::IllegalActionBeforeOpen())?;
-        {
-            // 顺手清掉已超时的条目，别让表随着未响应的请求一直涨。
-            let mut outstanding_acks = self.outstanding_acks.write().await;
-            if self.is_stopping() {
-                return Err(Error::IllegalActionBeforeOpen());
-            }
-            crate::ack::prune_expired(&mut *outstanding_acks);
-            outstanding_acks.push(ack);
+        self.send_request(socket_packet, Some(ack)).await
+    }
+
+    async fn send_request(&self, packet: Packet, ack: Option<Ack>) -> Result<()> {
+        if self.is_stopping() {
+            return Err(Error::IllegalActionBeforeOpen());
         }
 
-        // 请求没发出去就不会有响应，立刻把这条摘掉，否则它会一直占着表。
-        let sent = tokio::select! {
-            biased;
-            _ = Self::wait_for_stop(&self.stop) => Err(Error::IllegalActionBeforeOpen()),
-            sent = socket.send(socket_packet) => sent,
-        };
-        if let Err(err) = sent {
-            self.outstanding_acks
-                .write()
-                .await
-                .retain(|ack| ack.id != id);
-            return Err(err);
-        }
-        Ok(())
+        // 只借用当前连接代，不等换代。把租约移给内部任务，调用者即使停 poll，
+        // 也不能阻止停止信号取消发送、清理 ACK 和收回这一代连接。
+        let lease = self
+            .socket
+            .clone()
+            .try_read_owned()
+            .map_err(|_| Error::IllegalActionBeforeOpen())?;
+        let lease = OwnedRwLockReadGuard::try_map(lease, Option::as_ref)
+            .map_err(|_| Error::IllegalActionBeforeOpen())?;
+        let stop = self.stop.clone();
+        let acks = self.outstanding_acks.clone();
+        let (reply, result) = oneshot::channel();
+        // 内部发送使用连接的运行时。调用者所属运行时退出，不应中途截断
+        // 仍在另一个运行时驱动的连接上的包。
+        self.runtime.spawn(async move {
+            let id = ack.as_ref().map(|ack| ack.id);
+            let sent = tokio::select! {
+                biased;
+                _ = Self::wait_for_stop(&stop) => Err(Error::IllegalActionBeforeOpen()),
+                sent = async {
+                    if reply.is_closed() {
+                        return Err(Error::IllegalActionBeforeOpen());
+                    }
+                    if let Some(ack) = ack {
+                        let mut acks = acks.write().await;
+                        crate::ack::prune_expired(&mut *acks);
+                        acks.push(ack);
+                    }
+                    // 排队期间调用者可能取消，拿到发送锁后再查一次。已经开始
+                    // 发送的头和附件仍成组写完；只有整条连接停止才能取消在途写入。
+                    lease.send_if(packet, || !reply.is_closed() && !*stop.borrow()).await
+                } => sent,
+            };
+            if let Some(id) = id.filter(|_| sent.is_err()) {
+                acks.write().await.retain(|ack| ack.id != id);
+            }
+            let _ = reply.send(sent);
+            drop(lease);
+        });
+        result.await.unwrap_or(Err(Error::StoppedEngineIoSocket))
     }
 
     async fn callback<P: Into<Payload>>(&self, event: &Event, payload: P) -> Result<()> {
@@ -924,12 +960,13 @@ mod test {
             .on_reconnect(move || {
                 let url = url.clone();
                 async move {
-                    ON_RECONNECT_CALLED.fetch_add(1, Ordering::Release);
-
+                    let attempt = ON_RECONNECT_CALLED.fetch_add(1, Ordering::AcqRel);
                     let mut settings = ReconnectSettings::new();
-
-                    // Try setting the address to what we already have, just
-                    // to test. This is not strictly necessary in real usage.
+                    // 让首次失败可复现，不依赖服务端重启和网络错误的时序。
+                    if attempt == 0 {
+                        settings.address("not a URL");
+                        return settings;
+                    }
                     settings.address(url.to_string());
                     settings.opening_header("MESSAGE_BACK", "updated");
                     settings
@@ -1001,8 +1038,8 @@ mod test {
         assert_eq!(load(&CONNECT_NUM), 2, "should connect twice");
         assert_eq!(load(&MESSAGE_NUM), 2, "should receive two messages");
         assert!(
-            load(&ON_RECONNECT_CALLED) >= 1,
-            "should call on_reconnect at least once"
+            load(&ON_RECONNECT_CALLED) > 1,
+            "should retry after the first reconnect attempt fails"
         );
         assert_eq!(
             *latest_message.lock().await,

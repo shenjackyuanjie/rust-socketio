@@ -28,15 +28,25 @@ async fn recv(peer: &mut Peer) -> Message {
 
 async fn handshake(listener: TcpListener) -> Peer {
     let (stream, _) = timeout(WAIT, listener.accept()).await.unwrap().unwrap();
-    let mut peer = accept_async(stream).await.unwrap();
-    // Deliberately long heartbeat: a local stop must not wait for a ping.
-    peer.send(Message::text(ENGINE_OPEN)).await.unwrap();
-    assert_eq!(recv(&mut peer).await, Message::text("3"));
+    let mut peer = engine_handshake(stream).await;
     assert_eq!(recv(&mut peer).await, Message::text("40"));
-    peer.send(Message::text(r#"40{"sid":"socket"}"#))
-        .await
-        .unwrap();
+    send(&mut peer, r#"40{"sid":"socket"}"#).await;
     peer
+}
+
+async fn engine_handshake(stream: TcpStream) -> Peer {
+    let mut peer = timeout(WAIT, accept_async(stream)).await.unwrap().unwrap();
+    // 心跳期限远大于测试预算：本地停止不能等下一次心跳。
+    send(&mut peer, ENGINE_OPEN).await;
+    assert_eq!(recv(&mut peer).await, Message::text("3"));
+    peer
+}
+
+async fn send(peer: &mut Peer, text: &str) {
+    timeout(WAIT, peer.send(Message::text(text)))
+        .await
+        .unwrap()
+        .unwrap();
 }
 
 async fn send_events(listener: TcpListener) {
@@ -46,7 +56,7 @@ async fn send_events(listener: TcpListener) {
         r#"42["unregistered"]"#,
         r#"42["message",{"text":"hi"}]"#,
     ] {
-        peer.send(Message::text(packet)).await.unwrap();
+        send(&mut peer, packet).await;
     }
     assert_eq!(recv(&mut peer).await, Message::text("41"));
     assert_eq!(recv(&mut peer).await, Message::text("1"));
@@ -142,108 +152,280 @@ mod asynchronous {
         peer.await.unwrap();
     }
 
-    // Polling makes a slow write deterministic on every OS: the POST arrives,
-    // but the peer never returns its response. Keep the long poll pending too.
-    async fn stalled_polling(listener: TcpListener, waiting: mpsc::UnboundedSender<bool>) {
+    // 无需依赖系统 TCP 缓冲区：读到目标 POST 后保留套接字，不返回 HTTP 响应。
+    async fn stalled_polling(
+        listener: TcpListener,
+        observed: mpsc::UnboundedSender<Vec<u8>>,
+        mut release_close: Option<oneshot::Receiver<()>>,
+    ) {
         let mut opened = false;
         let mut pending = Vec::new();
         loop {
             let (stream, _) = listener.accept().await.unwrap();
-            let mut request = BufReader::new(stream);
-            let mut start = String::new();
-            request.read_line(&mut start).await.unwrap();
-            if start.is_empty() {
+            let Some((mut stream, get, body)) = timeout(WAIT, read_request(stream)).await.unwrap()
+            else {
                 continue;
-            }
-            let mut length = 0;
-            loop {
-                let mut line = String::new();
-                request.read_line(&mut line).await.unwrap();
-                if line == "\r\n" || line.is_empty() {
-                    break;
+            };
+            let response = match (get, body.as_slice()) {
+                (true, _) if !opened => {
+                    opened = true;
+                    ENGINE_OPEN
                 }
-                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
-                    length = value.trim().parse().unwrap();
+                (false, b"3" | b"40") => "ok",
+                (false, b"41" | b"1") => {
+                    if body == b"41" {
+                        observed.send(body).unwrap();
+                        if let Some(release) = release_close.take() {
+                            timeout(WAIT, release).await.unwrap().unwrap();
+                        }
+                    } else {
+                        observed.send(body).unwrap();
+                    }
+                    "ok"
                 }
-            }
-            let mut body = vec![0; length];
-            request.read_exact(&mut body).await.unwrap();
-            let stream = request.get_mut();
-            let response = if start.starts_with("GET ") {
-                if opened {
-                    waiting.send(false).unwrap();
-                    pending.push(request.into_inner());
+                (false, body)
+                    if body
+                        .windows(b"ackRequested".len())
+                        .any(|s| s == b"ackRequested") =>
+                {
+                    "ok"
+                }
+                _ => {
+                    observed.send(body).unwrap();
+                    pending.push(stream);
                     continue;
                 }
-                opened = true;
-                ENGINE_OPEN
-            } else if matches!(body.as_slice(), b"3" | b"40")
-                || body
-                    .windows(b"ackRequested".len())
-                    .any(|s| s == b"ackRequested")
-            {
-                "ok"
-            } else {
-                waiting.send(true).unwrap();
-                pending.push(request.into_inner());
-                continue;
             };
             let response = format!(
                 "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}",
                 response.len()
             );
-            stream.write_all(response.as_bytes()).await.unwrap();
+            timeout(WAIT, stream.write_all(response.as_bytes()))
+                .await
+                .unwrap()
+                .unwrap();
+        }
+    }
+
+    async fn read_request(stream: TcpStream) -> Option<(TcpStream, bool, Vec<u8>)> {
+        let mut request = BufReader::new(stream);
+        let mut start = String::new();
+        request.read_line(&mut start).await.unwrap();
+        if start.is_empty() {
+            return None;
+        }
+        let mut length = 0;
+        loop {
+            let mut line = String::new();
+            request.read_line(&mut line).await.unwrap();
+            if line == "\r\n" || line.is_empty() {
+                break;
+            }
+            if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                length = value.trim().parse().unwrap();
+            }
+        }
+        let mut body = vec![0; length];
+        request.read_exact(&mut body).await.unwrap();
+        Some((request.into_inner(), start.starts_with("GET "), body))
+    }
+
+    async fn polling_client(address: String) -> rust_socketio::asynchronous::Client {
+        timeout(
+            WAIT,
+            ClientBuilder::new(address.replacen("ws://", "http://", 1))
+                .transport_type(TransportType::Polling)
+                .connect(),
+        )
+        .await
+        .unwrap()
+        .unwrap()
+    }
+
+    async fn next_post(observed: &mut mpsc::UnboundedReceiver<Vec<u8>>) -> Vec<u8> {
+        timeout(WAIT, async {
+            loop {
+                let body = observed.recv().await.expect("测试服务提前退出");
+                if !body.is_empty() {
+                    return body;
+                }
+            }
+        })
+        .await
+        .expect("等待 POST 超时")
+    }
+
+    #[tokio::test]
+    async fn shutdown_releases_unpolled_sends() {
+        for with_ack in [false, true] {
+            let (listener, address) = listener().await;
+            let (observed, mut requests) = mpsc::unbounded_channel();
+            let (_hold_close, release_close) = oneshot::channel();
+            let peer = tokio::spawn(stalled_polling(listener, observed, Some(release_close)));
+            let client = polling_client(address).await;
+            let (capture, released) = oneshot::channel::<()>();
+            let callback = move |_, _| {
+                let _keep_captured = &capture;
+                panic!("测试服务没有发送 ACK");
+            };
+            let mut write = if with_ack {
+                client
+                    .emit_with_ack("blocked", json!(null), Duration::from_secs(60), callback)
+                    .boxed()
+            } else {
+                timeout(
+                    WAIT,
+                    client.emit_with_ack(
+                        "ackRequested",
+                        json!(null),
+                        Duration::from_secs(60),
+                        callback,
+                    ),
+                )
+                .await
+                .unwrap()
+                .unwrap();
+                client.emit("blocked", json!(null)).boxed()
+            };
+            tokio::select! {
+                body = next_post(&mut requests) => {
+                    assert!(std::str::from_utf8(&body).unwrap().contains(r#"["blocked",null]"#));
+                }
+                result = &mut write => panic!("慢 POST 不应已完成：{result:?}"),
+            }
+
+            // 保留 future，但不再轮询；关闭不应等待调用方恢复轮询。
+            timeout(WAIT, client.disconnect()).await.unwrap().unwrap();
+            assert!(
+                timeout(WAIT, released).await.unwrap().is_err(),
+                "关闭后仍持有 ACK"
+            );
+            assert!(matches!(
+                timeout(WAIT, write).await.unwrap(),
+                Err(rust_socketio::Error::IllegalActionBeforeOpen())
+            ));
+            assert!(timeout(WAIT, client.emit("afterStop", json!(null)))
+                .await
+                .unwrap()
+                .is_err());
+            // 服务端没有完成 41 请求，关闭仍应在自己的期限内退出。
+            assert_eq!(next_post(&mut requests).await, b"41");
+            peer.abort();
+            assert!(timeout(WAIT, peer)
+                .await
+                .unwrap()
+                .unwrap_err()
+                .is_cancelled());
         }
     }
 
     #[tokio::test]
-    async fn shutdown_releases_idle_reader_and_blocked_writer() {
+    async fn shutdown_does_not_depend_on_first_waiter_being_polled() {
         let (listener, address) = listener().await;
-        let (waiting, mut waits) = mpsc::unbounded_channel();
-        let peer = tokio::spawn(stalled_polling(listener, waiting));
-        let client = ClientBuilder::new(address.replacen("ws://", "http://", 1))
-            .transport_type(TransportType::Polling)
-            .connect()
-            .await
-            .unwrap();
-        let (capture, released) = oneshot::channel::<()>();
-        client
-            .emit_with_ack(
-                "ackRequested",
-                json!(null),
-                Duration::from_secs(60),
-                move |_, _| {
-                    let _keep_captured = &capture;
-                    panic!("the peer never sent an ACK");
-                },
-            )
-            .await
-            .unwrap();
+        let (observed, mut requests) = mpsc::unbounded_channel();
+        let (release, released) = oneshot::channel();
+        let peer = tokio::spawn(stalled_polling(listener, observed, Some(released)));
+        let client = polling_client(address).await;
+        let mut first = Box::pin(client.disconnect());
+        tokio::select! {
+            body = next_post(&mut requests) => assert_eq!(body, b"41"),
+            result = &mut first => panic!("关闭 POST 未返回，不应收尾：{result:?}"),
+        }
 
-        let writer = client.clone();
-        let write = tokio::spawn(async move { writer.emit("blocked", json!(null)).await });
-        let first = timeout(WAIT, waits.recv()).await.unwrap().unwrap();
-        let second = timeout(WAIT, waits.recv()).await.unwrap().unwrap();
-        assert_ne!(first, second, "both the GET and POST must reach the peer");
-        assert!(
-            !write.is_finished(),
-            "the outgoing POST must still be pending"
-        );
-        let first_waiter = client.clone();
-        let stop = tokio::spawn(async move { first_waiter.disconnect().await });
-        assert_eq!(timeout(WAIT, waits.recv()).await.unwrap(), Some(true));
-        stop.abort();
-        assert!(stop.await.unwrap_err().is_cancelled());
-        // Cancelling one waiter must not detach the driver or strand other callers.
+        let mut second = Box::pin(client.disconnect());
+        use std::{
+            future::{poll_fn, Future},
+            task::Poll,
+        };
+        assert!(poll_fn(|cx| Poll::Ready(second.as_mut().poll(cx)))
+            .await
+            .is_pending());
+        release.send(()).unwrap();
+        timeout(WAIT, second).await.unwrap().unwrap();
+        timeout(WAIT, first).await.unwrap().unwrap();
         timeout(WAIT, client.disconnect()).await.unwrap().unwrap();
-        assert!(timeout(WAIT, write).await.unwrap().unwrap().is_err());
-        assert!(
-            timeout(WAIT, released).await.unwrap().is_err(),
-            "shutdown must drop captured ACK state"
-        );
-        assert!(client.emit("afterStop", json!(null)).await.is_err());
+        assert_eq!(next_post(&mut requests).await, b"1");
+        assert!(matches!(
+            requests.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ));
         peer.abort();
-        assert!(peer.await.unwrap_err().is_cancelled());
+        assert!(timeout(WAIT, peer)
+            .await
+            .unwrap()
+            .unwrap_err()
+            .is_cancelled());
+    }
+
+    #[tokio::test]
+    async fn driver_panic_still_closes_and_releases_callbacks() {
+        let (listener, address) = listener().await;
+        let peer = tokio::spawn(async move {
+            let mut peer = handshake(listener).await;
+            send(&mut peer, r#"42["panicNow"]"#).await;
+            assert_eq!(recv(&mut peer).await, Message::text("41"));
+            assert_eq!(recv(&mut peer).await, Message::text("1"));
+        });
+        let (capture, released) = oneshot::channel::<()>();
+        let client = timeout(
+            WAIT,
+            ClientBuilder::new(address)
+                .transport_type(TransportType::Websocket)
+                .on("panicNow", move |_, _| {
+                    let _keep_captured = &capture;
+                    async { panic!("模拟驱动回调异常") }.boxed()
+                })
+                .connect(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        // 不调用 disconnect：监督任务必须主动回收出现 JoinError 的驱动。
+        timeout(WAIT, peer).await.unwrap().unwrap();
+        assert!(timeout(WAIT, released).await.unwrap().is_err());
+        timeout(WAIT, client.disconnect()).await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn websocket_rejects_invalid_utf8_without_closing_engineio() {
+        use rust_engineio::{
+            asynchronous::ClientBuilder as EngineBuilder, Error, Packet, PacketId,
+        };
+
+        let (listener, address) = listener().await;
+        let peer = tokio::spawn(async move {
+            let (stream, _) = timeout(WAIT, listener.accept()).await.unwrap().unwrap();
+            let mut peer = engine_handshake(stream).await;
+            assert_eq!(recv(&mut peer).await, Message::text("4valid"));
+            assert_eq!(recv(&mut peer).await, Message::text("1"));
+        });
+        let (errors, mut reported) = mpsc::unbounded_channel();
+        let client = timeout(
+            WAIT,
+            EngineBuilder::new(address.parse().unwrap())
+                .on_error(move |err| {
+                    errors.send(err).unwrap();
+                    async {}.boxed()
+                })
+                .build_websocket(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        timeout(WAIT, client.connect()).await.unwrap().unwrap();
+        let invalid = Packet::new(PacketId::Message, vec![0xff]);
+        assert!(matches!(
+            timeout(WAIT, client.emit(invalid)).await.unwrap(),
+            Err(Error::InvalidUtf8(_))
+        ));
+        assert!(timeout(WAIT, reported.recv()).await.unwrap().is_some());
+        assert!(client.is_connected());
+        timeout(WAIT, client.emit(Packet::new(PacketId::Message, "valid")))
+            .await
+            .unwrap()
+            .unwrap();
+        timeout(WAIT, client.disconnect()).await.unwrap().unwrap();
+        timeout(WAIT, peer).await.unwrap().unwrap();
     }
 
     #[tokio::test]
@@ -269,7 +451,10 @@ mod asynchronous {
         let (mut tcp, _) = timeout(WAIT, candidate.accept()).await.unwrap().unwrap();
         // Read the upgrade request, but never answer it.
         let mut request = [0; 1];
-        tcp.read_exact(&mut request).await.unwrap();
+        timeout(WAIT, tcp.read_exact(&mut request))
+            .await
+            .unwrap()
+            .unwrap();
         timeout(WAIT, client.disconnect()).await.unwrap().unwrap();
         let mut remainder = Vec::new();
         timeout(WAIT, tcp.read_to_end(&mut remainder))
@@ -301,7 +486,7 @@ mod asynchronous {
         timeout(WAIT, attempts.recv()).await.unwrap().unwrap();
         timeout(WAIT, client.disconnect()).await.unwrap().unwrap();
         assert!(
-            attempts.recv().await.is_none(),
+            timeout(WAIT, attempts.recv()).await.unwrap().is_none(),
             "reconnect callback was not released"
         );
     }

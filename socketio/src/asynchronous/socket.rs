@@ -3,7 +3,7 @@ use crate::attachment::{incomplete_attachment, AttachmentCollector};
 use crate::{
     error::Result,
     packet::{Packet, PacketId},
-    Error, Event, Payload,
+    Error,
 };
 use async_stream::try_stream;
 use bytes::Bytes;
@@ -67,6 +67,14 @@ impl Socket {
 
     /// Sends a `socket.io` packet to the server using the `engine.io` client.
     pub async fn send(&self, packet: Packet) -> Result<()> {
+        self.send_if(packet, || true).await
+    }
+
+    pub(super) async fn send_if(
+        &self,
+        packet: Packet,
+        should_send: impl FnOnce() -> bool,
+    ) -> Result<()> {
         if !self.is_engineio_connected() || !self.connected.load(Ordering::Acquire) {
             return Err(Error::IllegalActionBeforeOpen());
         }
@@ -74,8 +82,11 @@ impl Socket {
         // 头与附件必须连续发出：两个并发请求交错会让对端按错误的顺序重组附件。
         let _sending = self.send_lock.lock().await;
 
-        // 拿到发送锁后再查一次状态：排在前面的发送可能已经把连接标记为关闭。
-        if !self.is_engineio_connected() || !self.connected.load(Ordering::Acquire) {
+        // 拿到发送锁后检查连接与调用者状态，取消的包不写入任何一帧。
+        if !self.is_engineio_connected()
+            || !self.connected.load(Ordering::Acquire)
+            || !should_send()
+        {
             return Err(Error::IllegalActionBeforeOpen());
         }
 
@@ -91,14 +102,6 @@ impl Socket {
         }
 
         Ok(())
-    }
-
-    /// Emits to certain event with given data. The data needs to be JSON,
-    /// otherwise this returns an `InvalidJson` error.
-    pub async fn emit(&self, nsp: &str, event: Event, data: Payload) -> Result<()> {
-        let socket_packet = Packet::new_from_payload(data, event, nsp, None)?;
-
-        self.send(socket_packet).await
     }
 
     fn stream(

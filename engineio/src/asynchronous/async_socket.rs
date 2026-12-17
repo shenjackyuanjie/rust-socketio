@@ -214,6 +214,11 @@ impl Socket {
 
     // Includes the transport mutex and the first Pong, not just the syscall.
     async fn write(&self, packet: Packet) -> Result<()> {
+        let is_websocket_text = packet.packet_id != PacketId::MessageBinary
+            && matches!(
+                self.transport_raw,
+                AsyncTransportType::Websocket(_) | AsyncTransportType::WebsocketSecure(_)
+            );
         let result = tokio::select! {
             biased;
             _ = self.closed() => return Err(Error::IllegalActionBeforeOpen()),
@@ -222,8 +227,11 @@ impl Socket {
             }
         };
         if let Err(error) = &result {
-            // A failed write can leave a partial frame queued. Do not reuse this connection.
-            self.state.send_replace(State::Closed);
+            // 仅 WebSocket 文本的本地校验明确未写入。传输错误可能留下半帧，
+            // 必须结束该连接，不能继续复用。
+            if !is_websocket_text || !matches!(error, Error::InvalidUtf8(_)) {
+                self.state.send_replace(State::Closed);
+            }
             self.call_error_callback(error.to_string());
         }
         result

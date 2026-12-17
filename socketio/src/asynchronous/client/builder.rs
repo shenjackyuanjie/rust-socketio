@@ -450,7 +450,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// ```
     pub async fn connect(self) -> Result<Client> {
         let socket = self.connect_manual().await?;
-        socket.poll_stream().await;
+        socket.poll_stream();
 
         Ok(socket)
     }

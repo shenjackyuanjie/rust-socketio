@@ -46,8 +46,10 @@ The format is based on [Keep a Changelog], and this project adheres to
 - 异步 `Client::disconnect().await` 先停止接收、在途重连和退避，再在一秒内尽力通知服务端。
   从客户端回调外调用时会等待任务退出并释放待确认的 ACK；从同一客户端的回调内调用时只请求停止，
   不等待自己。尚未完成的异步回调可能在停止时被取消。
+  等待中的发送或关闭 future 即使暂停轮询，也不会阻塞其他调用方完成关闭；驱动异常退出也会收尾。
 - 异步传输写入（含 WebSocket 写入、首个 Pong 和 Socket.IO 命名空间 CONNECT 的发送）
   受到 15 秒超时限制。CONNECT 仍以发送完成为准，不等待命名空间回包；同步传输的超时策略不变。
+- Engine.IO WebSocket 文本写入在本地拒绝无效 UTF-8 时会返回错误，但保留连接。
 
 ## <a name="081">[0.8.1] - _Protocol framing, reconnect state machine and ACK lifetime_ </a>
 
