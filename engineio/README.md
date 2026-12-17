@@ -1,11 +1,19 @@
-[![Latest Version](https://img.shields.io/crates/v/rust_engineio)](https://crates.io/crates/rust_engineio)
-[![docs.rs](https://docs.rs/rust_engineio/badge.svg)](https://docs.rs/rust_engineio)
+[![Fork version](https://img.shields.io/github/v/tag/shenjackyuanjie/rust-socketio)](https://github.com/shenjackyuanjie/rust-socketio/tags)
 
 # Rust-engineio-client
 
-An implementation of a engine.io client written in the rust programming language. This implementation currently supports revision 4 of the engine.io protocol. If you have any connection issues with this client, make sure the server uses at least revision 4 of the engine.io protocol.
+A Rust client for Engine.IO protocol revision 4.
 
 ## Example usage
+
+Add the tagged Git dependency for this fork and the example’s direct dependencies:
+
+```toml
+[dependencies]
+rust_engineio = { git = "https://github.com/shenjackyuanjie/rust-socketio.git", tag = "v0.8.1" }
+bytes = "1"
+url = "2"
+```
 
 ``` rust
 use rust_engineio::{ClientBuilder, Client, packet::{Packet, PacketId}};
@@ -32,15 +40,16 @@ client.disconnect().expect("Disconnect failed")
 The main entry point for using this crate is the `ClientBuilder` (or `asynchronous::ClientBuilder` respectively)
 which provides the opportunity to define how you want to connect to a certain endpoint. 
 The following connection methods are available:
-* `build`: Build websocket if allowed, if not fall back to polling. Standard configuration.
-* `build_polling`: enforces a `polling` transport.
-* `build_websocket_with_upgrade`: Build socket with a polling transport then upgrade to websocket transport (if possible).
-* `build_websocket`: Build socket with only a websocket transport, crashes when websockets are not allowed.
+* `build`: Start with polling and upgrade to WebSocket if the server advertises it. An attempted but failed upgrade returns an error.
+* `build_with_fallback`: Like `build`, but tries a fresh polling connection if `build` fails.
+* `build_polling`: Use only HTTP long-polling.
+* `build_websocket_with_upgrade`: Require a polling-to-WebSocket upgrade.
+* `build_websocket`: Use only WebSocket; returns an error if it cannot connect.
 
 
 ## Current features
 
-This implementation now supports all of the features of the engine.io protocol mentioned [here](https://github.com/socketio/engine.io-protocol).
+The client implements HTTP long-polling and WebSocket transports from the [Engine.IO protocol](https://github.com/socketio/engine.io-protocol). WebSocket `permessage-deflate` and WebTransport are not supported.
 This includes various transport options, the possibility of sending engine.io packets and registering the
 common engine.io event callbacks:
 * on_open
@@ -49,23 +58,23 @@ common engine.io event callbacks:
 * on_error
 * on_packet
 
-It is also possible to pass in custom tls configurations via the `TlsConnector` as well
-as custom headers for the opening request.
+You can pass custom opening headers and a `TlsConfig`: `native_tls::TlsConnector` for the default
+`native-tls` backend, or `rustls::ClientConfig` for a rustls backend.
 
 ## Documentation
 
-Documentation of this crate can be found up on [docs.rs](https://docs.rs/rust_engineio).
+For this fork’s API, run `cargo doc -p rust_engineio --all-features --open` from the repository root.
+The [docs.rs page](https://docs.rs/rust_engineio) documents versions published by upstream, which may differ.
 
 ## Async version
 
 The crate also ships with an asynchronous version that can be enabled with a feature flag.
-It is enabled by default; disable default features if only the blocking client is needed.
+It is enabled by default. For a blocking-only build, disable default features and select a TLS backend,
+for example:
+
+```toml
+rust_engineio = { git = "https://github.com/shenjackyuanjie/rust-socketio.git", tag = "v0.8.1", default-features = false, features = ["native-tls"] }
+```
 The async version implements the same features mentioned above.
 The asynchronous version has a similar API, just with async functions. Currently the futures
-can only be executed with [`tokio`](https://tokio.rs). In the first benchmarks the async version
-showed improvements of up to 93% in speed.
-To make use of the async version, import the crate as follows:
-```toml
-[dependencies]
-rust_engineio = "0.8"
-```
+can be executed with [`tokio`](https://tokio.rs).

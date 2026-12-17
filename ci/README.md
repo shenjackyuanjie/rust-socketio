@@ -1,10 +1,10 @@
 # How the CI pipelines are set up
 
 This document explains how the CI pipeline is set up. Generally, the pipeline runs on every push to the `main` branch or on a pull request.
-There are three different pipelines:
+The main build, test, and coverage workflows are:
 
-  *  Build and Codestyle: Tries to build the application and checks the code quality and formatting through `cargo clippy` and `cargo fmt`. 
-     If you'd like to trigger this manually, run `make checks` in the project root.
+  * Build and code style: Builds the workspace, checks each TLS backend configuration, runs `cargo clippy`, and checks formatting with `cargo fmt`.
+    For local build, lint, formatting, and packet tests, run `make checks` in the repository root.
   *  Build and test: Starts seven Engine.IO and Socket.IO fixtures in a Docker container, then runs the workspace tests against them. The fixtures cover:
       * Engine.IO polling, WebSocket upgrades and TLS (`wss://` and `https://`).
       * Socket.IO events, authentication, binary attachments, acknowledgements in both directions and reconnects.
@@ -13,20 +13,24 @@ There are three different pipelines:
 
 # How to run the tests locally
 
-To run the tests locally, simply use `cargo test`, or the various Make targets in the `Makefile`. For example
-`make pipeline` runs all tests, but also `clippy` and `rustfmt`.
+Run the commands from the repository root unless noted otherwise. `make test-all` builds and starts the Docker
+fixtures and runs the two test configurations; `make pipeline` also builds, lints, and checks formatting.
 
 As some tests depend on a running engine.io/socket.io server, you will need to provide those locally, too. See the
 sections below for multiple options to do this.
 
-You will also need to create a self-signed certificate for the secure engine.io server. This can be done with the
-helper script `./ci/keygen.sh localhost 127.0.0.1`. The test clients load `ci/cert/ca.crt` directly; no system-wide
-certificate installation is needed.
+Before starting the fixtures manually or building the Docker or Dev Container images, run `make keys`
+from the repository root. This uses `./ci/keygen.sh node-engine-io-secure 127.0.0.1` to generate the test
+certificates in `ci/cert/`; the certificate also covers `localhost`. The test clients load `ci/cert/ca.crt`
+directly, so the host does not need a system-wide certificate installation.
 
 ## Running server processes manually via nodejs
 
-From `ci/`, use Node.js 26.15.0 and install the locked dependencies (Socket.IO 4.8.4 and Engine.IO 6.6.13)
-with the same command as the Docker build:
+The fixtures share one npm project in `ci/`: [`package.json`](package.json) specifies Socket.IO 4.8.4
+and Engine.IO 6.6.13; [`package-lock.json`](package-lock.json) also pins transitive dependencies.
+The [Dockerfile](Dockerfile) uses `node:26.15.0` without replacing its bundled npm and npx (11.21.3).
+The fixtures have also been verified locally using npm and npx 12.2.3 with Node.js 26.15.0.
+Install the locked dependencies from `ci/` with:
 
 ```
 npm ci --ignore-scripts --no-audit --no-fund
@@ -35,11 +39,11 @@ npm ci --ignore-scripts --no-audit --no-fund
 Then run each of the seven services in a separate terminal from `ci/`:
 
 ```
-node engine-io.js 
+node engine-io.js
 node engine-io-polling.js
 node engine-io-secure.js
 node socket-io.js
-node socket-io-auth.js 
+node socket-io-auth.js
 node socket-io-restart.js
 node socket-io-restart-url-auth.js
 ```
@@ -57,6 +61,8 @@ cargo test --workspace --all-features
 cargo test --workspace --features rust_socketio/async
 ```
 
+The first configuration uses rustls; the second uses native TLS. These test the same server versions.
+
 ## Running server processes in a Docker container
 
 As running all the node scripts manually is pretty tedious, you can also use a prepared docker container, which can be
@@ -73,13 +79,14 @@ Then you can run the container and forward all the needed ports with the followi
 docker run -d --name test_suite -p 4200:4200 -p 4201:4201 -p 4202:4202 -p 4203:4203 -p 4204:4204 -p 4205:4205 -p 4206:4206 test_suite:latest
 ```
 
-The Docker container runs a shell script that starts the seven servers in the background and checks the main services.
+The Docker container starts the seven servers in the background. Remove the container when finished with
+`docker rm -f test_suite`.
 
 ## Using the Visual Studio Code devcontainer
 
 If you are using Visual Studio Code, the easiest method to get up and running would be to simply use the devcontainer
 prepared in the `.devcontainer/` directory. This will also launch the needed server processes and set up networking etc.
-Please refer to the vscode [documentation](https://code.visualstudio.com/docs/remote/containers) for more information
+See the VS Code [documentation](https://code.visualstudio.com/docs/devcontainers/containers) for more information
 on how to use devcontainers.
 
 # Polling vs. Websockets

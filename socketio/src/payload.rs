@@ -9,6 +9,7 @@ use bytes::Bytes;
 /// uses `Binary`. When there are multiple or nested arguments, `Text` preserves
 /// the argument structure and represents each binary value as
 /// `{"type":"Buffer","base64":"…"}` (standard Base64).
+/// An incoming binary packet can carry at most 10 attachments.
 #[derive(Debug, PartialEq, Eq, Clone)]
 pub enum Payload {
     Binary(Bytes),

@@ -165,7 +165,6 @@ impl ClientBuilder {
     ///                 match payload {
     ///                     Payload::Text(values) => println!("Received: {:#?}", values),
     ///                     Payload::Binary(bin_data) => println!("Received bytes: {:#?}", bin_data),
-    ///                     // This is deprecated use Payload::Text instead
     ///                 }
     ///             }
     ///             .boxed() // <-- this makes sure we end up with a `BoxFuture<_>`
@@ -359,7 +358,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         self
     }
 
-    /// Sets authentification data sent in the opening request.
+    /// Sets authentication data sent in the namespace CONNECT packet.
     /// # Example
     /// ```rust
     /// use rust_socketio::{asynchronous::ClientBuilder};
@@ -404,15 +403,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         self
     }
 
-    /// If set to `false` do not try to reconnect on network errors. Defaults to
-    /// `true`
+    /// Controls automatic reconnect after a transport failure. Defaults to `true`.
+    /// This is independent of [`Self::reconnect_on_disconnect`].
     pub fn reconnect(mut self, reconnect: bool) -> Self {
         self.reconnect = reconnect;
         self
     }
 
-    /// If set to `true` try to reconnect when the server disconnects the
-    /// client. Defaults to `false`
+    /// Controls automatic reconnect after the server disconnects the namespace.
+    /// Defaults to `false` and is independent of [`Self::reconnect`].
     pub fn reconnect_on_disconnect(mut self, reconnect_on_disconnect: bool) -> Self {
         self.reconnect_on_disconnect = reconnect_on_disconnect;
         self
@@ -435,12 +434,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         self
     }
 
-    /// Connects the socket to a certain endpoint. This returns a connected
-    /// [`Client`] instance. This method returns an [`std::result::Result::Err`]
-    /// value if something goes wrong during connection. Also starts a
-    /// Tokio task to receive packets and dispatch callbacks.
-    /// The legacy method returns after sending CONNECT; use [`Self::connect_confirmed`]
-    /// to wait for the namespace to accept the connection.
+    /// Opens the Engine.IO connection, sends CONNECT, and starts a Tokio task to
+    /// receive packets and dispatch callbacks. Use [`Self::connect_confirmed`] to
+    /// wait for the namespace to accept the connection. A later CONNECT_ERROR for
+    /// the target namespace is reported through the `error` callback and ends the
+    /// connection without an automatic retry.
     /// # Example
     /// ```rust
     /// use rust_socketio::{asynchronous::ClientBuilder, Payload};
@@ -473,7 +471,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     /// Waits for the selected namespace to confirm, with `timeout` measured after
     /// CONNECT was sent. Reconnection attempts use the same confirmation deadline.
-    /// A rejection is returned as [`crate::Error::NamespaceRejected`].
+    /// Rejection returns [`crate::Error::NamespaceRejected`]; an expired confirmation
+    /// deadline returns [`crate::Error::NamespaceTimeout`].
     pub async fn connect_confirmed(mut self, timeout: Duration) -> Result<Client> {
         self.confirmation_timeout = Some(timeout);
         self.connect().await

@@ -118,14 +118,15 @@ impl ClientBuilder {
         self
     }
 
+    /// Controls automatic reconnect after a transport failure. Defaults to `true`.
+    /// This is independent of [`Self::reconnect_on_disconnect`].
     pub fn reconnect(mut self, reconnect: bool) -> Self {
         self.reconnect = reconnect;
         self
     }
 
-    /// If set to `true` automatically set try to reconnect when the server
-    /// disconnects the client.
-    /// Defaults to `false`.
+    /// Controls automatic reconnect after the server disconnects the namespace.
+    /// Defaults to `false` and is independent of [`Self::reconnect`].
     ///
     /// # Example
     /// ```rust
@@ -340,12 +341,10 @@ let socket = ClientBuilder::new("http://localhost:4200/")
         self
     }
 
-    /// Connects the socket to a certain endpoint. This returns a connected
-    /// [`Client`] instance. This method returns an [`std::result::Result::Err`]
-    /// value if something goes wrong during connection. Also starts a separate
-    /// thread to start polling for packets. Used with callbacks.
-    /// The legacy method returns after sending CONNECT; use [`Self::connect_confirmed`]
-    /// to wait for the namespace to accept the connection.
+    /// Opens the Engine.IO connection, sends CONNECT, and starts a polling thread.
+    /// Use [`Self::connect_confirmed`] to wait for the namespace to accept the connection.
+    /// A later CONNECT_ERROR for the target namespace is reported through the `error`
+    /// callback and ends the connection without an automatic retry.
     /// # Example
     /// ```rust
     /// use rust_socketio::{ClientBuilder, Payload};
@@ -371,18 +370,20 @@ let socket = ClientBuilder::new("http://localhost:4200/")
 
     /// Waits for the selected namespace to confirm, with `timeout` measured after
     /// CONNECT was sent. Reconnection attempts use the same confirmation deadline.
-    /// A rejection is returned as [`crate::Error::NamespaceRejected`].
+    /// Rejection returns [`crate::Error::NamespaceRejected`]; an expired confirmation
+    /// deadline returns [`crate::Error::NamespaceTimeout`].
     pub fn connect_confirmed(mut self, timeout: Duration) -> Result<Client> {
         self.confirmation_timeout = Some(timeout);
         self.connect()
     }
 
-    /// Like [`Self::connect_confirmed`], without starting a polling thread.
+    /// Like [`Self::connect_confirmed`], without a polling thread or automatic reconnect.
     pub fn connect_raw_confirmed(mut self, timeout: Duration) -> Result<RawClient> {
         self.confirmation_timeout = Some(timeout);
         self.connect_raw()
     }
 
+    /// Like [`Self::connect`], without a polling thread or automatic reconnect.
     pub fn connect_raw(self) -> Result<RawClient> {
         self.connect_raw_with_stop_flag(Default::default())
     }

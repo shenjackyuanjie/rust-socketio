@@ -18,7 +18,7 @@
 //! };
 //!
 //! // get a socket that is connected to the admin namespace
-//! let mut socket = ClientBuilder::new("http://localhost:4200/")
+//! let socket = ClientBuilder::new("http://localhost:4200/")
 //!      .namespace("/admin")
 //!      .on("test", callback)
 //!      .on("error", |err, _| eprintln!("Error: {:#?}", err))
@@ -30,31 +30,27 @@
 //!
 //! socket.emit("foo", json_payload).expect("Server unreachable");
 //!
-//! // define a callback, that's executed when the ack got acked
+//! // The callback runs if the server acknowledges the event in time.
 //! let ack_callback = |message: Payload, _: RawClient| {
-//!     println!("Yehaa! My ack got acked?");
 //!     println!("Ack data: {:#?}", message);
 //! };
 //!
 //! let json_payload = json!({"myAckData": 123});
 //!
 //! // emit with an ack
-//! let ack = socket
+//! socket
 //!     .emit_with_ack("test", json_payload, Duration::from_secs(2), ack_callback)
 //!     .expect("Server unreachable");
 //! ```
 //!
-//! The main entry point for using this crate is the [`ClientBuilder`] which provides
-//! a way to easily configure a socket in the needed way. When the `connect` method
-//! is called on the builder, it returns a connected client which then could be used
-//! to emit messages to certain events. One client can only be connected to one namespace.
-//! If you need to listen to the messages in different namespaces you need to
-//! allocate multiple sockets.
+//! [`ClientBuilder::connect`] opens the Engine.IO connection and sends `CONNECT`.
+//! Use [`ClientBuilder::connect_confirmed`] to wait for the namespace to accept it.
+//! Each client handles one namespace. Create a separate client for each namespace you use.
 //!
 //! ## Current features
 //!
-//! This implementation now supports all of the features of the socket.io protocol mentioned
-//! [here](https://github.com/socketio/socket.io-protocol).
+//! The client implements Socket.IO protocol revision 5 over Engine.IO revision 4.
+//! Connection state recovery, WebSocket `permessage-deflate`, and WebTransport are not supported.
 //! It generally tries to make use of websockets as often as possible. This means most times
 //! only the opening request uses http and as soon as the server mentions that he is able to use
 //! websockets, an upgrade  is performed. But if this upgrade is not successful or the server
@@ -79,13 +75,16 @@
 ## Async version
 This library provides an ability for being executed in an asynchronous context using `tokio` as
 the execution runtime.
-Please note that the current async implementation is in beta, the interface can be object to
-drastic changes.
+The async API is still experimental.
 The async `Client` and `ClientBuilder` support a similar interface to the sync version and live
 in the [`asynchronous`] module. In order to enable the support, you need to enable the `async`
 feature flag:
 ```toml
-rust_socketio = { version = "0.8", features = ["async"] }
+[dependencies]
+rust_socketio = { git = "https://github.com/shenjackyuanjie/rust-socketio.git", tag = "v0.8.1", features = ["async"] }
+futures-util = "0.3"
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
 The following code shows the example above in async fashion:
@@ -109,7 +108,6 @@ async fn main() {
             match payload {
                 Payload::Text(values) => println!("Received: {:#?}", values),
                 Payload::Binary(bin_data) => println!("Received bytes: {:#?}", bin_data),
-                // This is deprecated use Payload::Text instead
             }
             socket
                 .emit("test", json!({"got ack": true}))
@@ -137,10 +135,9 @@ async fn main() {
         .await
         .expect("Server unreachable");
 
-    // define a callback, that's executed when the ack got acked
+    // The callback runs if the server acknowledges the event in time.
     let ack_callback = |message: Payload, _: Client| {
         async move {
-            println!("Yehaa! My ack got acked?");
             println!("Ack data: {:#?}", message);
         }
         .boxed()
@@ -153,7 +150,8 @@ async fn main() {
         .await
         .expect("Server unreachable");
 
-    socket.disconnect().await.expect("Disconnect failed");
+    // Keep the connection open while you still expect events or acknowledgements.
+    // When done: socket.disconnect().await.expect("Disconnect failed");
 }
 ```"#
 )]

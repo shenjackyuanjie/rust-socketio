@@ -7,7 +7,7 @@ The format is based on [Keep a Changelog], and this project adheres to
 
 [keep a changelog]: https://keepachangelog.com/en/1.0.0/
 [semantic versioning]: https://semver.org/spec/v2.0.0.html
-[conventional commits]: https://www.conventionalcommits.org/en/v1.0.0-beta.4/
+[conventional commits]: https://www.conventionalcommits.org/en/v1.0.0/
 
 ## Overview
 
@@ -31,13 +31,23 @@ The format is based on [Keep a Changelog], and this project adheres to
 * [`0.3.0-alpha.1`](#030a1) - _2021.09.20_
 * [`0.2.4`](#024) - _2021.05.25_
 * [`0.2.3`](#023) - _2021.05.24_
-* [`0.2.2`](#022) - _2021.05.13
+* [`0.2.2`](#022) - _2021.05.13_
 * [`0.2.1`](#021) - _2021.04.27_
 * [`0.2.0`](#020) – _2021.03.13_
 * [`0.1.1`](#011) – _2021.01.10_
 * [`0.1.0`](#010) – _2021.01.05_
 
-## _[Unreleased]_
+## Unreleased
+
+### Added
+
+- 新增同步与异步 `ClientBuilder::connect_confirmed(timeout)` 和同步
+  `connect_raw_confirmed(timeout)`。期限从发出 CONNECT 后开始，在目标命名空间拒绝或等待
+  超时时分别返回 `Error::NamespaceRejected` 和 `Error::NamespaceTimeout`。使用确认式连接时，
+  每次自动重连也等待确认；既有 `connect` 仍在发出 CONNECT 后返回。
+- 同步与异步 `ClientBuilder::on_with_ack` 可响应服务端发出且要求 ACK 的事件。回调收到的
+  `AckResponder` 只对原连接有效，发送时消耗句柄，支持 JSON 参数或单个二进制参数；丢弃句柄不发送响应。
+  `on` 和 `emit` 的用法不变。
 
 ### Fixed
 
@@ -48,41 +58,39 @@ The format is based on [Keep a Changelog], and this project adheres to
   不等待自己。尚未完成的异步回调可能在停止时被取消。
   等待中的发送或关闭 future 即使暂停轮询，也不会阻塞其他调用方完成关闭；驱动异常退出也会收尾。
 - 异步客户端会在实际写入首帧前再次检查取消，避免心跳持有传输写锁时取消的请求迟发。
-  首帧已写入的二进制请求仍会完整发送附件。
+  仅取消调用方不会截断首帧已写入的二进制请求。
   若主动关闭中止了已开始的二进制请求，只尝试关闭 Engine.IO，不再插入 Socket.IO 关闭帧。
 - 异步传输写入（含 WebSocket 写入、首个 Pong 和 Socket.IO 命名空间 CONNECT 的发送）
   受到 15 秒超时限制。
-- 新增同步与异步 `ClientBuilder::connect_confirmed(timeout)` 和同步
-  `connect_raw_confirmed(timeout)`：发出 CONNECT 后，在期限内等待目标命名空间，
-  区分服务端拒绝与超时。既有 `connect` 保留发送即返回的行为。两种客户端收到目标
-  命名空间的 CONNECT_ERROR 后都停止收包并清除待确认的 ACK，不再自动重试该拒绝。
+- 同步与异步客户端收到目标命名空间的 CONNECT_ERROR 后都停止收包、清除待确认的 ACK，
+  不再自动重试该拒绝。已运行的客户端通过 `error` 通知拒绝，包括确认式重连被拒绝时。
 - 同步与异步客户端按占位符重建二进制事件和 ACK 的全部参数，ACK 回调仅执行一次。
   单个纯二进制参数仍是 `Payload::Binary`；混合或嵌套参数是 `Payload::Text`，
   其中二进制值为 `{"type":"Buffer","base64":"…"}`。
 - 二进制附件共用 15 秒接收期限；心跳不重置期限，普通文本帧不再被误收为附件。
-  缺附件或组包中断时结束该连接。附件数量超限等 Socket.IO 帧格式错误不再触发异步自动重连。
-  Engine.IO 保留 WebSocket 原生二进制帧的 `MessageBinary` 类型。
+  缺附件或组包中断时结束该连接。两个客户端都不会因附件数量超限等 Socket.IO 帧格式错误
+  触发自动重连；附件接收超时按传输失败处理。Engine.IO 保留 WebSocket 原生二进制帧的 `MessageBinary` 类型。
 - 二进制报文的占位符须与附件一一对应，避免重复展开同一附件。已收齐附件但占位符有误的
   ACK 触发 `error`，不会中止后续事件分发。
 - 同步发送失败后不再复用可能只写入部分报文的连接。收到命名空间断开时，重连前释放旧代
-  ACK 并关闭底层连接；确认式重连被拒绝时也会触发 `error`。
+  ACK 并关闭底层连接。
 - Engine.IO WebSocket 文本写入在本地拒绝无效 UTF-8 时会返回错误，但保留连接。
-
-### Added
-
-- 同步与异步 `ClientBuilder::on_with_ack` 支持响应服务端请求：回调按需收到一次性的 `AckResponder`，
-  可发送 JSON 参数或单个二进制参数；句柄只对原连接有效，`on` 和 `emit` 用法不变。
 
 ### Changed
 
 - 每条入站 Socket.IO 二进制报文最多接收 10 个附件，与 Socket.IO 4.8.4 默认解析器一致。
-- 同步客户端由关闭原因选用相应的重连开关，`reconnect(false)` 只禁用传输错误重连。
+- 同步客户端与异步客户端一致：`reconnect` 控制传输失败后的重连，
+  `reconnect_on_disconnect` 单独控制服务端主动断开命名空间后的重连。
 - 同步与异步客户端在 ACK 到期时释放待确认的回调，即使连接没有业务流量。
-  即使异步写入已完成，调用方在取走发送结果前丢弃 future 也会撤销尚未交付的 ACK；
-  仅取消调用方不会截断已提交的二进制附件组。最后一个同步 `RawClient` 释放时，
-  回收线程不再独自持有未到期的 ACK 回调。
-- 尚不支持 Socket.IO 连接状态恢复（`pid` / offset）、WebSocket `permessage-deflate` 与 WebTransport；这些是服务端的可选功能。
-- CI 测试服务升级至 Socket.IO 4.8.4 / Engine.IO 6.6.13，Node.js 26 下通过提交的 npm 锁文件复现。
+  即使异步写入已完成，调用方在取走发送结果前丢弃 future 也会撤销尚未交付的 ACK。
+  最后一个同步 `RawClient` 释放时，回收线程不再独自持有未到期的 ACK 回调。
+- CI 测试服务统一使用 Node.js 26.15.0、Socket.IO 4.8.4 和 Engine.IO 6.6.13。
+  七个服务共用 `ci/` 下唯一的 npm 项目，由提交的锁文件复现依赖，不再保留旧版服务矩阵。
+  Docker 仍使用基础镜像随附的 npm / npx 11.21.3；本地也验证了 npm / npx 12.2.3。
+
+### Known limitations
+
+- 尚不支持 Socket.IO 连接状态恢复（`pid` / offset）、WebSocket `permessage-deflate` 与 WebTransport。
 
 ## <a name="081">[0.8.1] - _Protocol framing, reconnect state machine and ACK lifetime_ </a>
 
@@ -156,6 +164,8 @@ _2026.12.14_
   packet, so the reconnect decision sees the truth.
 
 ### Known limitations
+
+The limitations below apply to the 0.8.1 release.
 
 - An ACK that was already read but not yet handed to its callback can still be dropped when the
   connection ends in the same instant (`handle_ack` vs `clear_acks`); the crate has no way to tell
@@ -254,7 +264,7 @@ _2024.03.31_
 - Fix bug that ignored the ping interval ([#359](https://github.com/1c3t3a/rust-socketio/pull/359)).
   Credits to sirkrypt0@. This is a breaking change that removes the engine.io's stream impl.
   It is however replaced by a method called `as_stream` on the engine.io socket.
-- Add macro `async_callback` and `async_any_callback` for async callbacks ([#399](https://github.com/1c3t3a/rust-socketio/pull/399).
+- Add macros `async_callback` and `async_any_callback` for async callbacks ([#399](https://github.com/1c3t3a/rust-socketio/pull/399)).
   Credits to shenjackyuanjie@.
 
 ## <a name="044">[0.4.4] - _Bump dependencies_ </a>
@@ -283,7 +293,7 @@ _2023.06.25_
 - API for setting the reconnect URL on a connected client ([#251](https://github.com/1c3t3a/rust-socketio/issues/251)).
 Credits to [@tyilo](https://github.com/tyilo)
 
-## <a name="041a2">[0.4.0-alpha.2] - _Async socket.io fixes_ </a>
+## <a name="041a2">[0.4.1-alpha.2] - _Async socket.io fixes_ </a>
 
 _2023.03.26_
 
@@ -294,9 +304,9 @@ _2023.03.26_
   authentication.
 - Bump dependencies and remove calls to deprecated library functions.
 
-## <a name="041a1">[0.4.0-alpha.1] - _Async socket.io version_ </a>
+## <a name="041a1">[0.4.1-alpha.1] - _Async socket.io version_ </a>
 
-_2023.01.05_
+_2023.01.15_
 
 - Add an async socket.io interface under the `async` feature flag, relevant PR: [#180](https://github.com/1c3t3a/rust-socketio/pull/180).
 - See example code under `socketio/examples/async.rs` and in the `async` section of the README.

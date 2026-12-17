@@ -1,4 +1,7 @@
-# Roadmap
+# Historical roadmap
+
+This is an archived plan, not a list of upcoming releases. For shipped features, see the [changelog](CHANGELOG.md).
+
 - 0.2.5 deprecation begins
 - 0.3.0 refactor with breaking changes (Conform to api recommendations wherever reasonable)
 - 0.4.0 Release with basic server

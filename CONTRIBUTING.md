@@ -1,6 +1,6 @@
 # Introduction
 
-Contributions to this project are welcome! 
+Contributions to this project are welcome!
 
 This project is still being developed, our goal is to have a well-designed
 thought-out project, so when you make a contribution, please think in those
@@ -30,8 +30,7 @@ licensing them to this project and anyone that uses this project under the terms
 in the [LICENSE](LICENSE) file.
 
 ## Misc
-- We are looking at adopting the [conventional commits 1.0](https://www.conventionalcommits.org/en/v1.0.0/) standard.
-    - This would make it easier for us to use tools like [jilu](https://crates.io/crates/jilu) to create change logs.
+- Use the [Conventional Commits 1.0](https://www.conventionalcommits.org/en/v1.0.0/) format for commit messages.
     - Read [keep a changelog](https://keepachangelog.com/en/1.0.0/) for more information.
 
 ## Git hooks
@@ -43,12 +42,12 @@ These example hooks enforce some of these contributing guidelines so you don't n
 
 ### pre-commit
 
-Put the contents below in ./.git/hooks/pre-commit
+Put the contents below in `./.git/hooks/pre-commit`.
 ```bash
 #!/bin/bash
-set -e 
+set -e
 set -o pipefail
-# Clippy recomendations
+# Clippy recommendations
 cargo clippy --verbose
 # Check formatting
 cargo fmt --all -- --check || {
@@ -63,7 +62,7 @@ cargo build --verbose
 ### commit-msg
 
 
-Put the contents below in ./.git/hooks/commit-msg
+Put the contents below in `./.git/hooks/commit-msg`.
 ```bash
 #!/bin/bash
 

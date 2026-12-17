@@ -86,7 +86,7 @@ impl Display for Event {
 /// A `CloseReason` is the payload of the [`Event::Close`] and specifies the reason for
 /// why it was fired.
 /// These are aligned with the official Socket.IO disconnect reasons, see
-/// https://socket.io/docs/v4/client-socket-instance/#disconnect
+/// <https://socket.io/docs/v4/client-socket-instance/#disconnect>
 #[derive(Debug, PartialEq, PartialOrd, Clone, Eq, Hash)]
 pub enum CloseReason {
     IOServerDisconnect,

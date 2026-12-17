@@ -169,7 +169,8 @@ impl ClientBuilder {
         self.handshake_with_transport(&transport)
     }
 
-    /// Build websocket if allowed, if not fall back to polling
+    /// Start with polling and upgrade if the server advertises WebSocket.
+    /// A failed upgrade returns an error; use [`Self::build_with_fallback`] to retry with polling.
     pub fn build(mut self) -> Result<Client> {
         self.handshake()?;
 

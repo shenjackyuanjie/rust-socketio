@@ -135,7 +135,7 @@ impl Drop for CancelAckOnDrop<'_> {
 }
 
 /// A one-shot acknowledgement for an event sent by the server.
-/// It may be moved to another task, but it cannot outlive its connection or be reused.
+/// It may be moved to another task, but only works on its original connection.
 pub struct AckResponder {
     socket: Weak<SocketSlot>,
     generation: Weak<()>,
@@ -538,10 +538,10 @@ impl Client {
     /// custom event like "foo", as well as a data parameter. But be careful,
     /// in case you send a plain `String`, it is sent as JSON when it parses as JSON.
     /// It's even recommended to use a library like serde_json to serialize the data properly.
-    /// It also requires a timeout `Duration` in which the client needs to answer.
-    /// If the ack is acked in the correct time span, the specified callback is
-    /// called. The callback consumes a [`Payload`] which represents the data send
-    /// by the server.
+    /// The callback receives the server’s [`Payload`] if the acknowledgement is handled before
+    /// the timeout. The callback is dropped without being run on timeout or disconnect.
+    /// Dropping the send future before it returns its result also cancels any pending callback.
+    /// A binary packet whose first frame was already committed can still finish sending.
     ///
     /// Please note that the requirements on the provided callbacks are similar to the ones
     /// for [`crate::asynchronous::ClientBuilder::on`].
@@ -566,7 +566,6 @@ impl Client {
     ///             match message {
     ///                 Payload::Text(values) => println!("{:#?}", values),
     ///                 Payload::Binary(bytes) => println!("Received bytes: {:#?}", bytes),
-    ///                 // This is deprecated use Payload::Text instead
     ///             }
     ///         }.boxed()
     ///     };
