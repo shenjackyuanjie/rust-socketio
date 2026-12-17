@@ -4,6 +4,8 @@ This document explains how the CI pipeline is set up. Generally, the pipeline ru
 The main build, test, and coverage workflows are:
 
   * Build and code style: Builds the workspace, checks each TLS backend configuration, runs `cargo clippy`, and checks formatting with `cargo fmt`.
+    It also checks all workspace targets and features on Rust 1.95.0, the minimum supported Rust version.
+    The other jobs use the current stable Rust toolchain.
     For local build, lint, formatting, and packet tests, run `make checks` in the repository root.
   *  Build and test: Starts seven Engine.IO and Socket.IO fixtures in a Docker container, then runs the workspace tests against them. The fixtures cover:
       * Engine.IO polling, WebSocket upgrades and TLS (`wss://` and `https://`).

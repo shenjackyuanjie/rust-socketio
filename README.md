@@ -7,6 +7,9 @@
 A Rust client for Socket.IO protocol revision 5 and Engine.IO protocol revision 4.
 See the [async version](#async-version) for Tokio support.
 
+The current workspace uses Rust 2024 and requires Rust 1.95 or newer for both `rust_engineio`
+and `rust_socketio`. The edition of a downstream crate does not need to change.
+
 ## Example usage
 
 Add the tagged Git dependency for this fork to your `Cargo.toml`:

@@ -71,7 +71,7 @@
 /// A small macro that spawns a scoped thread. Used for calling the callback
 /// functions.
 macro_rules! spawn_scoped {
-    ($e:expr) => {
+    ($e:expr_2021) => {
         std::thread::scope(|s| {
             s.spawn(|| $e);
         });

@@ -78,6 +78,8 @@ The format is based on [Keep a Changelog], and this project adheres to
 
 ### Changed
 
+- `rust_engineio` 和 `rust_socketio` 迁移到 Rust 2024 edition，最低 Rust 版本由 1.88 提高到 1.95；
+  CI 在该版本上检查全部目标及特性，以覆盖需要 Rust 1.93.1 的测试依赖。
 - 每条入站 Socket.IO 二进制报文最多接收 10 个附件，与 Socket.IO 4.8.4 默认解析器一致。
 - 同步客户端与异步客户端一致：`reconnect` 控制传输失败后的重连，
   `reconnect_on_disconnect` 单独控制服务端主动断开命名空间后的重连。

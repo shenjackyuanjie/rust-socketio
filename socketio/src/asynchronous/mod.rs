@@ -32,7 +32,7 @@ async fn main() {
 "#]
 #[macro_export]
 macro_rules! async_callback {
-    ($f:expr) => {{
+    ($f:expr_2021) => {{
         use futures_util::FutureExt;
         |payload: Payload, client: Client| $f(payload, client).boxed()
     }};
@@ -61,7 +61,7 @@ async fn main() {
 "#]
 #[macro_export]
 macro_rules! async_any_callback {
-    ($f:expr) => {{
+    ($f:expr_2021) => {{
         use futures_util::FutureExt;
         |event: Event, payload: Payload, client: Client| $f(event, payload, client).boxed()
     }};
