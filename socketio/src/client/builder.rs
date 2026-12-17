@@ -9,7 +9,10 @@ use url::Url;
 use crate::client::callback::{SocketAnyCallback, SocketCallback};
 use crate::error::Result;
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use crate::socket::Socket as InnerSocket;
 
@@ -43,6 +46,7 @@ pub struct ClientBuilder {
     opening_headers: Option<HeaderMap>,
     transport_type: TransportType,
     auth: Option<serde_json::Value>,
+    confirmation_timeout: Option<Duration>,
     pub(crate) reconnect: bool,
     pub(crate) reconnect_on_disconnect: bool,
     // None reconnect attempts represent infinity.
@@ -93,6 +97,7 @@ impl ClientBuilder {
             opening_headers: None,
             transport_type: TransportType::Any,
             auth: None,
+            confirmation_timeout: None,
             reconnect: true,
             reconnect_on_disconnect: false,
             // None means infinity
@@ -332,6 +337,8 @@ let socket = ClientBuilder::new("http://localhost:4200/")
     /// [`Client`] instance. This method returns an [`std::result::Result::Err`]
     /// value if something goes wrong during connection. Also starts a separate
     /// thread to start polling for packets. Used with callbacks.
+    /// The legacy method returns after sending CONNECT; use [`Self::connect_confirmed`]
+    /// to wait for the namespace to accept the connection.
     /// # Example
     /// ```rust
     /// use rust_socketio::{ClientBuilder, Payload};
@@ -353,6 +360,20 @@ let socket = ClientBuilder::new("http://localhost:4200/")
     /// ```
     pub fn connect(self) -> Result<Client> {
         Client::new(self)
+    }
+
+    /// Waits for the selected namespace to confirm, with `timeout` measured after
+    /// CONNECT was sent. Reconnection attempts use the same confirmation deadline.
+    /// A rejection is returned as [`crate::Error::NamespaceRejected`].
+    pub fn connect_confirmed(mut self, timeout: Duration) -> Result<Client> {
+        self.confirmation_timeout = Some(timeout);
+        self.connect()
+    }
+
+    /// Like [`Self::connect_confirmed`], without starting a polling thread.
+    pub fn connect_raw_confirmed(mut self, timeout: Duration) -> Result<RawClient> {
+        self.confirmation_timeout = Some(timeout);
+        self.connect_raw()
     }
 
     pub fn connect_raw(self) -> Result<RawClient> {
@@ -387,7 +408,8 @@ let socket = ClientBuilder::new("http://localhost:4200/")
             TransportType::WebsocketUpgrade => builder.build_websocket_with_upgrade()?,
         };
 
-        let inner_socket = InnerSocket::new(engine_client)?;
+        let inner_socket = InnerSocket::new(engine_client, self.namespace.clone())?;
+        let confirmation_timeout = self.confirmation_timeout;
 
         let socket = RawClient::with_stop_flag(
             inner_socket,
@@ -399,6 +421,9 @@ let socket = ClientBuilder::new("http://localhost:4200/")
             self.in_callback,
         )?;
         socket.connect()?;
+        if let Some(timeout) = confirmation_timeout {
+            socket.confirm(timeout)?;
+        }
 
         Ok(socket)
     }

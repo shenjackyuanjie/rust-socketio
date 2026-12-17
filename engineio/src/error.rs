@@ -58,6 +58,8 @@ pub enum Error {
     OpenTimeout(),
     #[error("Timed out while writing to the transport")]
     WriteTimeout(),
+    #[error("The application read deadline expired")]
+    ReadDeadline(),
 }
 
 pub(crate) type Result<T> = std::result::Result<T, Error>;

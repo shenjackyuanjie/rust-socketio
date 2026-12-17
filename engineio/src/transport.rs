@@ -10,6 +10,16 @@ pub trait Transport {
     /// socketio binary attachment via the boolean attribute `is_binary_att`.
     fn emit(&self, data: Bytes, is_binary_att: bool) -> Result<()>;
 
+    #[doc(hidden)]
+    fn emit_with_timeout(
+        &self,
+        data: Bytes,
+        is_binary_att: bool,
+        _timeout: Duration,
+    ) -> Result<()> {
+        self.emit(data, is_binary_att)
+    }
+
     /// Performs the server long polling procedure as long as the client is
     /// connected. This should run separately at all time to ensure proper
     /// response handling from the server.

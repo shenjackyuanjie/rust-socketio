@@ -105,6 +105,10 @@ impl RawClient {
         Ok(())
     }
 
+    pub(crate) fn confirm(&self, timeout: Duration) -> Result<()> {
+        self.socket.confirm(timeout)
+    }
+
     /// Sends a message to the server using the underlying `engine.io` protocol.
     /// This message takes an event, which could either be one of the common
     /// events like "message" or "error" or a custom event like "foo". But be
@@ -513,14 +517,13 @@ impl RawClient {
                     self.notify_close(CloseReason::IOServerDisconnect);
                 }
                 PacketId::ConnectError => {
-                    self.callback(
-                        &Event::Error,
-                        String::from("Received an ConnectError frame: ")
-                            + &packet
-                                .clone()
-                                .data
-                                .unwrap_or_else(|| String::from("\"No error message provided\"")),
-                    )?;
+                    let error = packet.namespace_rejection();
+                    self.clear_acks();
+                    let reported = self.callback(&Event::Error, error.to_string());
+                    // 不再消费后续 Socket.IO 包；只关闭底层 Engine.IO。
+                    let _ = self.socket.disconnect();
+                    reported?;
+                    return Err(error);
                 }
                 PacketId::Event => {
                     if let Err(err) = self.handle_event(packet) {

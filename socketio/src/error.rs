@@ -46,6 +46,10 @@ pub enum Error {
     InvalidAttachmentPacketType(u8),
     #[error("Underlying Engine.IO connection has closed")]
     StoppedEngineIoSocket,
+    #[error("Socket.IO namespace rejected the connection: {0}")]
+    NamespaceRejected(String),
+    #[error("Timed out waiting for Socket.IO namespace confirmation")]
+    NamespaceTimeout,
     #[error("Could not re-establish the connection")]
     ReconnectFailed(),
 }

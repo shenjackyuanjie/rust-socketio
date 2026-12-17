@@ -51,7 +51,11 @@ The format is based on [Keep a Changelog], and this project adheres to
   首帧已写入的二进制请求仍会完整发送附件。
   若主动关闭中止了已开始的二进制请求，只尝试关闭 Engine.IO，不再插入 Socket.IO 关闭帧。
 - 异步传输写入（含 WebSocket 写入、首个 Pong 和 Socket.IO 命名空间 CONNECT 的发送）
-  受到 15 秒超时限制。CONNECT 仍以发送完成为准，不等待命名空间回包；同步传输的超时策略不变。
+  受到 15 秒超时限制。
+- 新增同步与异步 `ClientBuilder::connect_confirmed(timeout)` 和同步
+  `connect_raw_confirmed(timeout)`：发出 CONNECT 后，在期限内等待目标命名空间，
+  区分服务端拒绝与超时。既有 `connect` 保留发送即返回的行为。两种客户端收到目标
+  命名空间的 CONNECT_ERROR 后都停止收包并清除待确认的 ACK，不再自动重试该拒绝。
 - Engine.IO WebSocket 文本写入在本地拒绝无效 UTF-8 时会返回错误，但保留连接。
 
 ## <a name="081">[0.8.1] - _Protocol framing, reconnect state machine and ACK lifetime_ </a>

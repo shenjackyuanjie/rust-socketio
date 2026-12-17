@@ -39,6 +39,8 @@ enum DisconnectReason {
     Unknown,
     /// The server disconnected
     Server,
+    /// The server rejected the namespace handshake.
+    Rejected,
 }
 
 /// Settings that can be updated before reconnecting to a server
@@ -124,19 +126,30 @@ impl Client {
 
     /// Connects the client to a server. Afterwards the `emit_*` methods can be
     /// called to interact with the server.
-    pub(crate) async fn connect(&self) -> Result<()> {
+    pub(crate) async fn connect(&self, confirmation_timeout: Option<Duration>) -> Result<()> {
         let socket = self.socket.read().await;
-        self.open(socket.as_ref().ok_or(Error::IllegalActionBeforeOpen())?)
-            .await
+        self.open(
+            socket.as_ref().ok_or(Error::IllegalActionBeforeOpen())?,
+            confirmation_timeout,
+        )
+        .await
     }
 
-    async fn open(&self, socket: &InnerSocket) -> Result<()> {
+    async fn open(
+        &self,
+        socket: &InnerSocket,
+        confirmation_timeout: Option<Duration>,
+    ) -> Result<()> {
         socket.connect().await?;
         let auth = self.auth.as_ref().map(|data| data.to_string());
         let packet = Packet::new(PacketId::Connect, self.nsp.clone(), auth, None, 0, None);
         timeout(rust_engineio::DEFAULT_CONNECT_TIMEOUT, socket.send(packet))
             .await
-            .map_err(|_| rust_engineio::Error::OpenTimeout())?
+            .map_err(|_| rust_engineio::Error::OpenTimeout())??;
+        if let Some(timeout) = confirmation_timeout {
+            socket.confirm(timeout).await?;
+        }
+        Ok(())
     }
 
     pub(crate) async fn reconnect(&mut self) -> Result<()> {
@@ -160,8 +173,8 @@ impl Client {
 
         let socket = builder.inner_create().await?;
 
-        // Publish only after the candidate has sent the namespace CONNECT packet.
-        self.open(&socket).await?;
+        // Do not publish a candidate until it completes the configured handshake.
+        self.open(&socket, builder.confirmation_timeout).await?;
         let mut client_socket = self.socket.write().await;
         if self.is_stopping() {
             return Err(Error::ReconnectFailed());
@@ -262,6 +275,7 @@ impl Client {
                     reconnect
                 }
                 DisconnectReason::Server => reconnect_on_disconnect,
+                DisconnectReason::Rejected => false,
             };
             if !should_reconnect {
                 return;
@@ -283,6 +297,10 @@ impl Client {
                     Ok(()) => {
                         trace!("Reconnected after {attempts} attempts");
                         break;
+                    }
+                    Err(err @ Error::NamespaceRejected(_)) => {
+                        let _ = self.callback(&Event::Error, err.to_string()).await;
+                        return;
                     }
                     Err(err) => trace!("Failed to reconnect: {err:?}"),
                 }
@@ -665,15 +683,13 @@ impl Client {
                     }
                 }
                 PacketId::ConnectError => {
-                    self.callback(
-                        &Event::Error,
-                        String::from("Received an ConnectError frame: ")
-                            + packet
-                                .data
-                                .as_ref()
-                                .unwrap_or(&String::from("\"No error message provided\"")),
-                    )
-                    .await?;
+                    *self.disconnect_reason.write().await = DisconnectReason::Rejected;
+                    self.outstanding_acks.write().await.clear();
+                    self.callback(&Event::Error, packet.namespace_rejection().to_string())
+                        .await?;
+                    if let Some(socket) = self.socket.read().await.as_ref() {
+                        let _ = socket.disconnect().await;
+                    }
                 }
                 PacketId::Event => {
                     if let Err(err) = self.handle_event(packet).await {

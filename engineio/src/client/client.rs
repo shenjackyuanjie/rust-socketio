@@ -9,7 +9,7 @@ use crate::transports::{PollingTransport, WebsocketSecureTransport, WebsocketTra
 use crate::{TlsConfig, ENGINE_IO_VERSION};
 use bytes::Bytes;
 use std::convert::TryInto;
-use std::fmt::Debug;
+use std::{fmt::Debug, time::Instant};
 use url::Url;
 
 /// An engine.io client that allows interaction with the connected engine.io
@@ -323,7 +323,17 @@ impl Client {
     /// Polls for next payload
     #[doc(hidden)]
     pub fn poll(&self) -> Result<Option<Packet>> {
-        let packet = self.socket.poll()?;
+        self.poll_packet(None)
+    }
+
+    /// 仅供上层协议使用：在共同的绝对期限内读取一包并处理心跳。
+    #[doc(hidden)]
+    pub fn poll_until(&self, deadline: Instant) -> Result<Option<Packet>> {
+        self.poll_packet(Some(deadline))
+    }
+
+    fn poll_packet(&self, deadline: Option<Instant>) -> Result<Option<Packet>> {
+        let packet = self.socket.poll(deadline)?;
         if let Some(packet) = packet {
             // check for the appropriate action or callback
             self.socket.handle_packet(packet.clone());
@@ -345,7 +355,11 @@ impl Client {
                 }
                 PacketId::Ping => {
                     self.socket.pinged()?;
-                    self.emit(Packet::new(PacketId::Pong, Bytes::new()))?;
+                    if let Some(deadline) = deadline {
+                        self.socket.pong_until(deadline)?;
+                    } else {
+                        self.emit(Packet::new(PacketId::Pong, Bytes::new()))?;
+                    }
                 }
                 PacketId::Pong => {
                     // 服务端不会发 Pong，收到就当成非法报文，与异步实现保持一致

@@ -31,6 +31,22 @@ pub struct Packet {
 }
 
 impl Packet {
+    pub(crate) fn namespace_confirmation(&self, namespace: &str) -> Result<bool> {
+        if self.nsp != namespace {
+            return Ok(false);
+        }
+        match self.packet_type {
+            PacketId::Connect => Ok(true),
+            PacketId::ConnectError => Err(self.namespace_rejection()),
+            PacketId::Disconnect => Err(Error::StoppedEngineIoSocket),
+            _ => Ok(false),
+        }
+    }
+
+    pub(crate) fn namespace_rejection(&self) -> Error {
+        Error::NamespaceRejected(self.data.clone().unwrap_or_default())
+    }
+
     /// Returns a packet for a payload, could be used for both binary and non binary
     /// events and acks. Convenience method.
     #[inline]

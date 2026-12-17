@@ -4,7 +4,7 @@ use rust_engineio::{
     asynchronous::ClientBuilder as EngineIoClientBuilder,
     header::{HeaderMap, HeaderValue},
 };
-use std::collections::HashMap;
+use std::{collections::HashMap, time::Duration};
 use url::Url;
 
 use crate::{error::Result, Event, Payload, TlsConfig, TransportType};
@@ -31,6 +31,7 @@ pub struct ClientBuilder {
     pub(crate) opening_headers: Option<HeaderMap>,
     transport_type: TransportType,
     pub(crate) auth: Option<serde_json::Value>,
+    pub(crate) confirmation_timeout: Option<Duration>,
     pub(crate) reconnect: bool,
     pub(crate) reconnect_on_disconnect: bool,
     // None implies infinite attempts
@@ -88,6 +89,7 @@ impl ClientBuilder {
             opening_headers: None,
             transport_type: TransportType::Any,
             auth: None,
+            confirmation_timeout: None,
             reconnect: true,
             reconnect_on_disconnect: false,
             // None implies infinite attempts
@@ -425,6 +427,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// [`Client`] instance. This method returns an [`std::result::Result::Err`]
     /// value if something goes wrong during connection. Also starts a
     /// Tokio task to receive packets and dispatch callbacks.
+    /// The legacy method returns after sending CONNECT; use [`Self::connect_confirmed`]
+    /// to wait for the namespace to accept the connection.
     /// # Example
     /// ```rust
     /// use rust_socketio::{asynchronous::ClientBuilder, Payload};
@@ -455,6 +459,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Ok(socket)
     }
 
+    /// Waits for the selected namespace to confirm, with `timeout` measured after
+    /// CONNECT was sent. Reconnection attempts use the same confirmation deadline.
+    /// A rejection is returned as [`crate::Error::NamespaceRejected`].
+    pub async fn connect_confirmed(mut self, timeout: Duration) -> Result<Client> {
+        self.confirmation_timeout = Some(timeout);
+        self.connect().await
+    }
+
     /// Creates a new Socket that can be used for reconnections
     pub(crate) async fn inner_create(&self) -> Result<InnerSocket> {
         let mut url = Url::parse(&self.address)?;
@@ -479,7 +491,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             TransportType::WebsocketUpgrade => builder.build_websocket_with_upgrade().await?,
         };
 
-        let inner_socket = InnerSocket::new(engine_client)?;
+        let inner_socket = InnerSocket::new(engine_client, self.namespace.as_str().into())?;
         Ok(inner_socket)
     }
 
@@ -487,8 +499,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     pub(crate) async fn connect_manual(self) -> Result<Client> {
         let inner_socket = self.inner_create().await?;
 
+        let confirmation_timeout = self.confirmation_timeout;
         let socket = Client::new(inner_socket, self)?;
-        socket.connect().await?;
+        socket.connect(confirmation_timeout).await?;
 
         Ok(socket)
     }

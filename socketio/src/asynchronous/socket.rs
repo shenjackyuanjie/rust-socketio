@@ -16,7 +16,7 @@ use std::{
     pin::Pin,
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc,
+        Arc, Mutex,
     },
 };
 
@@ -28,6 +28,8 @@ pub(crate) struct Socket {
     // Once interrupted, only Engine.IO can close the transport.
     send_lock: Arc<tokio::sync::Mutex<bool>>,
     generator: StreamGenerator<Packet>,
+    namespace: Arc<str>,
+    confirmed: Arc<Mutex<Option<Packet>>>,
 }
 
 // A stopped connection can abandon a write, but cannot send another Socket.IO
@@ -47,13 +49,19 @@ impl Drop for BinarySend<'_> {
 
 impl Socket {
     /// Creates an instance of `Socket`.
-    pub(super) fn new(engine_client: EngineClient) -> Result<Self> {
+    pub(super) fn new(engine_client: EngineClient, namespace: Arc<str>) -> Result<Self> {
         let connected = Arc::new(AtomicBool::default());
         Ok(Socket {
             engine_client: Arc::new(engine_client.clone()),
             connected: connected.clone(),
             send_lock: Arc::new(tokio::sync::Mutex::new(false)),
-            generator: StreamGenerator::new(Self::stream(engine_client, connected)),
+            generator: StreamGenerator::new(Self::stream(
+                engine_client,
+                connected,
+                namespace.clone(),
+            )),
+            namespace,
+            confirmed: Arc::new(Mutex::new(None)),
         })
     }
 
@@ -69,14 +77,30 @@ impl Socket {
         Ok(())
     }
 
+    pub(crate) async fn confirm(&self, timeout: std::time::Duration) -> Result<()> {
+        let mut stream = self.clone();
+        let confirmation = tokio::time::timeout(timeout, async {
+            while let Some(packet) = stream.next().await {
+                let packet = packet?;
+                if packet.namespace_confirmation(&self.namespace)? {
+                    return Ok(packet);
+                }
+            }
+            Err(Error::StoppedEngineIoSocket)
+        })
+        .await
+        .map_err(|_| Error::NamespaceTimeout)??;
+        // The ordinary driver delivers the callback after the socket is published.
+        *self.confirmed.lock()? = Some(confirmation);
+        Ok(())
+    }
+
     /// Disconnects from the server by sending a socket.io `Disconnect` packet. This results
     /// in the underlying engine.io transport to get closed as well.
     pub async fn disconnect(&self) -> Result<()> {
+        self.connected.store(false, Ordering::Release);
         if self.is_engineio_connected() {
             self.engine_client.disconnect().await?;
-        }
-        if self.connected.load(Ordering::Acquire) {
-            self.connected.store(false, Ordering::Release);
         }
         Ok(())
     }
@@ -146,6 +170,7 @@ impl Socket {
     fn stream(
         client: EngineClient,
         is_connected: Arc<AtomicBool>,
+        namespace: Arc<str>,
     ) -> Pin<Box<impl Stream<Item = Result<Packet>> + Send>> {
         Box::pin(try_stream! {
                 for await received_data in client.clone() {
@@ -155,29 +180,18 @@ impl Socket {
                         || packet.packet_id == EnginePacketId::MessageBinary
                     {
                         let packet = Self::handle_engineio_packet(packet, client.clone()).await?;
-                        Self::handle_socketio_packet(&packet, is_connected.clone());
-
+                        let ended = packet.nsp == *namespace
+                            && matches!(packet.packet_type, PacketId::Disconnect | PacketId::ConnectError);
+                        if ended {
+                            is_connected.store(false, Ordering::Release);
+                        }
                         yield packet;
+                        if ended {
+                            break;
+                        }
                     }
                 }
         })
-    }
-
-    /// Handles the connection/disconnection.
-    #[inline]
-    fn handle_socketio_packet(socket_packet: &Packet, is_connected: Arc<AtomicBool>) {
-        match socket_packet.packet_type {
-            PacketId::Connect => {
-                is_connected.store(true, Ordering::Release);
-            }
-            PacketId::ConnectError => {
-                is_connected.store(false, Ordering::Release);
-            }
-            PacketId::Disconnect => {
-                is_connected.store(false, Ordering::Release);
-            }
-            _ => (),
-        }
     }
 
     /// Handles new incoming engineio packets
@@ -212,7 +226,16 @@ impl Stream for Socket {
         mut self: Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<Option<Self::Item>> {
-        self.generator.poll_next_unpin(cx)
+        let confirmed = self
+            .confirmed
+            .lock()
+            .map(|mut slot| slot.take())
+            .map_err(Error::from);
+        match confirmed {
+            Ok(Some(packet)) => std::task::Poll::Ready(Some(Ok(packet))),
+            Err(error) => std::task::Poll::Ready(Some(Err(error))),
+            Ok(None) => self.generator.poll_next_unpin(cx),
+        }
     }
 }
 

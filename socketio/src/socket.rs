@@ -3,7 +3,8 @@ use crate::packet::{Packet, PacketId};
 use bytes::Bytes;
 use rust_engineio::{Client as EngineClient, Packet as EnginePacket, PacketId as EnginePacketId};
 use std::convert::TryFrom;
-use std::sync::{atomic::AtomicBool, Arc};
+use std::sync::{atomic::AtomicBool, Arc, Mutex};
+use std::time::{Duration, Instant};
 use std::{fmt::Debug, sync::atomic::Ordering};
 
 use super::{event::Event, payload::Payload};
@@ -15,16 +16,20 @@ pub(crate) struct Socket {
     //TODO: 0.4.0 refactor this
     engine_client: Arc<EngineClient>,
     connected: Arc<AtomicBool>,
+    namespace: String,
+    confirmed: Arc<Mutex<Option<Packet>>>,
     /// 一次 Socket.IO 包由"头 + 若干附件"多帧组成，必须成组发出。
     send_lock: Arc<std::sync::Mutex<()>>,
 }
 
 impl Socket {
     /// Creates an instance of `Socket`.
-    pub(super) fn new(engine_client: EngineClient) -> Result<Self> {
+    pub(super) fn new(engine_client: EngineClient, namespace: String) -> Result<Self> {
         Ok(Socket {
             engine_client: Arc::new(engine_client),
             connected: Arc::new(AtomicBool::default()),
+            namespace,
+            confirmed: Arc::new(Mutex::new(None)),
             send_lock: Arc::new(std::sync::Mutex::new(())),
         })
     }
@@ -89,14 +94,53 @@ impl Socket {
         self.send(socket_packet)
     }
 
-    pub(crate) fn poll(&self) -> Result<Option<Packet>> {
+    pub(crate) fn confirm(&self, timeout: Duration) -> Result<()> {
+        let deadline = Instant::now()
+            .checked_add(timeout)
+            .ok_or(Error::NamespaceTimeout)?;
         loop {
-            match self.engine_client.poll() {
+            let packet = self
+                .poll_packet(Some(deadline))
+                .map_err(|error| match error {
+                    Error::IncompleteResponseFromEngineIo(rust_engineio::Error::ReadDeadline()) => {
+                        Error::NamespaceTimeout
+                    }
+                    error => error,
+                })?
+                .ok_or(Error::StoppedEngineIoSocket)?;
+            if packet.namespace_confirmation(&self.namespace)? {
+                // Leave CONNECT for the ordinary driver, which calls Event::Connect once.
+                *self.confirmed.lock()? = Some(packet);
+                return Ok(());
+            }
+        }
+    }
+
+    pub(crate) fn poll(&self) -> Result<Option<Packet>> {
+        if let Some(packet) = self.confirmed.lock()?.take() {
+            return Ok(Some(packet));
+        }
+        self.poll_packet(None)
+    }
+
+    fn poll_engineio(
+        &self,
+        deadline: Option<Instant>,
+    ) -> std::result::Result<Option<EnginePacket>, rust_engineio::Error> {
+        match deadline {
+            Some(deadline) => self.engine_client.poll_until(deadline),
+            None => self.engine_client.poll(),
+        }
+    }
+
+    fn poll_packet(&self, deadline: Option<Instant>) -> Result<Option<Packet>> {
+        while self.connected.load(Ordering::Acquire) {
+            match self.poll_engineio(deadline) {
                 Ok(Some(packet)) => {
                     if packet.packet_id == EnginePacketId::Message
                         || packet.packet_id == EnginePacketId::MessageBinary
                     {
-                        let packet = self.handle_engineio_packet(packet)?;
+                        let packet = self.handle_engineio_packet(packet, deadline)?;
                         self.handle_socketio_packet(&packet);
                         return Ok(Some(packet));
                     } else {
@@ -109,27 +153,28 @@ impl Socket {
                 Err(err) => return Err(err.into()),
             }
         }
+        Ok(None)
     }
 
     /// Handles the connection/disconnection.
     #[inline]
     fn handle_socketio_packet(&self, socket_packet: &Packet) {
-        match socket_packet.packet_type {
-            PacketId::Connect => {
-                self.connected.store(true, Ordering::Release);
-            }
-            PacketId::ConnectError => {
-                self.connected.store(false, Ordering::Release);
-            }
-            PacketId::Disconnect => {
-                self.connected.store(false, Ordering::Release);
-            }
-            _ => (),
+        if socket_packet.nsp == self.namespace
+            && matches!(
+                socket_packet.packet_type,
+                PacketId::ConnectError | PacketId::Disconnect
+            )
+        {
+            self.mark_closed();
         }
     }
 
     /// Handles new incoming engineio packets
-    fn handle_engineio_packet(&self, packet: EnginePacket) -> Result<Packet> {
+    fn handle_engineio_packet(
+        &self,
+        packet: EnginePacket,
+        deadline: Option<Instant>,
+    ) -> Result<Packet> {
         let mut socket_packet = Packet::try_from(&packet.data)?;
 
         // Only handle attachments if there are any
@@ -137,8 +182,7 @@ impl Socket {
             let mut collector = AttachmentCollector::new(socket_packet.attachment_count);
             while collector.wants_more() {
                 let next = self
-                    .engine_client
-                    .poll()?
+                    .poll_engineio(deadline)?
                     .ok_or_else(incomplete_attachment)?;
                 collector.push(next)?;
             }

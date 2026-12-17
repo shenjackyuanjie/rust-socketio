@@ -108,6 +108,17 @@ impl Socket {
 
     /// 不做连接状态检查的发送：供 `connect()` 在置位前发送首个 Pong。
     fn emit_unchecked(&self, packet: Packet) -> Result<()> {
+        self.write(packet, None)
+    }
+
+    pub(crate) fn pong_until(&self, deadline: Instant) -> Result<()> {
+        if !self.connected.load(Ordering::Acquire) {
+            return Err(Error::IllegalActionBeforeOpen());
+        }
+        self.write(Packet::new(PacketId::Pong, Bytes::new()), Some(deadline))
+    }
+
+    fn write(&self, packet: Packet, deadline: Option<Instant>) -> Result<()> {
         let is_binary = packet.packet_id == PacketId::MessageBinary;
 
         // send a post request with the encoded payload as body
@@ -118,7 +129,23 @@ impl Socket {
             packet.into()
         };
 
-        if let Err(error) = self.transport.as_transport().emit(data, is_binary) {
+        let transport = self.transport.as_transport();
+        let written = match deadline {
+            Some(deadline) => {
+                let remaining = Self::remaining(deadline)?;
+                transport
+                    .emit_with_timeout(data, is_binary, remaining)
+                    .map_err(|error| {
+                        if Instant::now() >= deadline {
+                            Error::ReadDeadline()
+                        } else {
+                            error
+                        }
+                    })
+            }
+            None => transport.emit(data, is_binary),
+        };
+        if let Err(error) = written {
             self.call_error_callback(error.to_string());
             return Err(error);
         }
@@ -127,8 +154,11 @@ impl Socket {
     }
 
     /// Polls for next payload
-    pub(crate) fn poll(&self) -> Result<Option<Packet>> {
+    pub(crate) fn poll(&self, deadline: Option<Instant>) -> Result<Option<Packet>> {
         loop {
+            if let Some(deadline) = deadline {
+                Self::remaining(deadline)?;
+            }
             if self.connected.load(Ordering::Acquire) {
                 if self.remaining_packets.read()?.is_some() {
                     // SAFETY: checked is some above
@@ -142,10 +172,21 @@ impl Socket {
                 // Iterator has run out of packets, get a new payload.
                 // Make sure that payload is received within time_to_next_ping, as otherwise the heart
                 // stopped beating and we disconnect.
+                let mut timeout = Duration::from_millis(self.time_to_next_ping()?);
+                if let Some(deadline) = deadline {
+                    timeout = timeout.min(Self::remaining(deadline)?);
+                }
                 let data = self
                     .transport
                     .as_transport()
-                    .poll(Duration::from_millis(self.time_to_next_ping()?))?;
+                    .poll(timeout)
+                    .map_err(|error| {
+                        if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                            Error::ReadDeadline()
+                        } else {
+                            error
+                        }
+                    })?;
 
                 if data.is_empty() {
                     continue;
@@ -162,6 +203,14 @@ impl Socket {
                 return Ok(None);
             }
         }
+    }
+
+    fn remaining(deadline: Instant) -> Result<Duration> {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(Error::ReadDeadline());
+        }
+        Ok(remaining)
     }
 
     /// Calls the error callback with a given message.

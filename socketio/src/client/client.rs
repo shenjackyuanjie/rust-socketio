@@ -217,8 +217,10 @@ impl Client {
                 return Err(Error::ReconnectFailed());
             }
 
-            if self.do_reconnect().is_ok() {
-                return Ok(());
+            match self.do_reconnect() {
+                Ok(()) => return Ok(()),
+                Err(error @ Error::NamespaceRejected(_)) => return Err(error),
+                Err(_) => (),
             }
         }
     }

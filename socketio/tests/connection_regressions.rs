@@ -102,6 +102,58 @@ async fn sync_dispatches_zero_argument_events() {
     peer.await.unwrap();
 }
 
+async fn namespace_peer(listener: TcpListener) -> Peer {
+    let (stream, _) = timeout(WAIT, listener.accept()).await.unwrap().unwrap();
+    let mut peer = engine_handshake(stream).await;
+    assert_eq!(recv(&mut peer).await, Message::text("40/admin,"));
+    peer
+}
+
+#[tokio::test]
+async fn sync_confirmation_waits_for_the_selected_namespace() {
+    let (listener, address) = listener().await;
+    let (open, mut opened) = mpsc::unbounded_channel();
+    let client = tokio::task::spawn_blocking(move || {
+        rust_socketio::ClientBuilder::new(address)
+            .namespace("/admin")
+            .transport_type(TransportType::Websocket)
+            .on(Event::Connect, move |_, _| open.send(()).unwrap())
+            .connect_confirmed(WAIT)
+            .unwrap()
+    });
+    let mut peer = namespace_peer(listener).await;
+    send(&mut peer, r#"40/other,{"sid":"foreign"}"#).await;
+    send(&mut peer, r#"44/other,{"message":"foreign rejection"}"#).await;
+    send(&mut peer, "2").await;
+    assert_eq!(recv(&mut peer).await, Message::text("3"));
+    assert!(!client.is_finished());
+    send(&mut peer, r#"40/admin,{"sid":"accepted"}"#).await;
+    let client = timeout(WAIT, client).await.unwrap().unwrap();
+    timeout(WAIT, opened.recv()).await.unwrap().unwrap();
+    let done = tokio::task::spawn_blocking(move || client.disconnect().unwrap());
+    assert_eq!(recv(&mut peer).await, Message::text("41/admin,"));
+    assert_eq!(recv(&mut peer).await, Message::text("1"));
+    done.await.unwrap();
+}
+
+#[tokio::test]
+async fn sync_confirmation_has_a_deadline_even_with_engineio_heartbeats() {
+    let (listener, address) = listener().await;
+    let client = tokio::task::spawn_blocking(move || {
+        rust_socketio::ClientBuilder::new(address)
+            .namespace("/admin")
+            .transport_type(TransportType::Websocket)
+            .connect_raw_confirmed(Duration::from_millis(350))
+    });
+    let mut peer = namespace_peer(listener).await;
+    send(&mut peer, "2").await;
+    assert_eq!(recv(&mut peer).await, Message::text("3"));
+    assert!(matches!(
+        timeout(WAIT, client).await.unwrap().unwrap(),
+        Err(rust_socketio::Error::NamespaceTimeout)
+    ));
+}
+
 #[cfg(feature = "async")]
 mod asynchronous {
     use super::*;
@@ -111,6 +163,64 @@ mod asynchronous {
         io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
         sync::oneshot,
     };
+
+    #[tokio::test]
+    async fn async_confirmation_reports_rejection_instead_of_returning_a_client() {
+        let (listener, address) = listener().await;
+        let client = tokio::spawn(
+            ClientBuilder::new(address)
+                .namespace("/admin")
+                .transport_type(TransportType::Websocket)
+                .connect_confirmed(WAIT),
+        );
+        let mut peer = namespace_peer(listener).await;
+        send(&mut peer, r#"44/admin,{"message":"denied"}"#).await;
+        assert!(matches!(
+            timeout(WAIT, client).await.unwrap().unwrap(),
+            Err(rust_socketio::Error::NamespaceRejected(reason)) if reason.contains("denied")
+        ));
+    }
+
+    #[tokio::test]
+    async fn legacy_rejection_stops_dispatch_and_does_not_reconnect() {
+        let (listener, address) = listener().await;
+        let (report, mut reports) = mpsc::unbounded_channel();
+        let unexpected_event = report.clone();
+        let unexpected_reconnect = report.clone();
+        let dial = tokio::spawn(
+            ClientBuilder::new(address)
+                .namespace("/admin")
+                .transport_type(TransportType::Websocket)
+                .on(Event::Error, move |payload, _| {
+                    report.send(payload).unwrap();
+                    async {}.boxed()
+                })
+                .on("afterRejection", move |payload, _| {
+                    unexpected_event.send(payload).unwrap();
+                    async {}.boxed()
+                })
+                .on_reconnect(move || {
+                    unexpected_reconnect
+                        .send("unexpected reconnect".into())
+                        .unwrap();
+                    async { ReconnectSettings::new() }.boxed()
+                })
+                .connect(),
+        );
+        let mut peer = namespace_peer(listener).await;
+        let client = timeout(WAIT, dial).await.unwrap().unwrap().unwrap();
+        peer.feed(Message::text(r#"44/admin,{"message":"denied"}"#))
+            .await
+            .unwrap();
+        send(&mut peer, r#"42/admin,["afterRejection",true]"#).await;
+        let payload = timeout(WAIT, reports.recv()).await.unwrap().unwrap();
+        assert!(
+            matches!(payload, Payload::Text(values) if values[0].as_str().unwrap().contains("denied"))
+        );
+        assert_eq!(recv(&mut peer).await, Message::text("1"));
+        assert_eq!(timeout(WAIT, reports.recv()).await.unwrap(), None);
+        assert!(client.emit("afterRejection", json!(null)).await.is_err());
+    }
 
     #[tokio::test]
     async fn async_dispatches_zero_argument_events() {

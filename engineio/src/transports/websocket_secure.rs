@@ -53,6 +53,14 @@ impl Transport for WebsocketSecureTransport {
             .block_on(async { self.inner.emit(data, is_binary_att).await })
     }
 
+    fn emit_with_timeout(&self, data: Bytes, is_binary_att: bool, timeout: Duration) -> Result<()> {
+        self.runtime.block_on(async {
+            tokio::time::timeout(timeout, self.inner.emit(data, is_binary_att))
+                .await
+                .map_err(|_| Error::WriteTimeout())?
+        })
+    }
+
     fn poll(&self, timeout: Duration) -> Result<Bytes> {
         self.runtime.block_on(async {
             let r = match tokio::time::timeout(timeout, self.inner.poll_next()).await {

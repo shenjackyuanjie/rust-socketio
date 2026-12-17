@@ -49,6 +49,10 @@ impl PollingTransport {
 
 impl Transport for PollingTransport {
     fn emit(&self, data: Bytes, is_binary_att: bool) -> Result<()> {
+        self.emit_with_timeout(data, is_binary_att, crate::DEFAULT_CONNECT_TIMEOUT)
+    }
+
+    fn emit_with_timeout(&self, data: Bytes, is_binary_att: bool, timeout: Duration) -> Result<()> {
         let data_to_send = if is_binary_att {
             // 二进制附件按 Engine.IO 的 `b` + base64 形式编码，复用 `Packet` 的既有实现
             Bytes::from(crate::Packet::new(crate::PacketId::MessageBinary, data))
@@ -60,7 +64,7 @@ impl Transport for PollingTransport {
             .post(self.address()?)
             .body(data_to_send)
             // 没有期限时，服务端接了请求却不回包会让调用方一直阻塞。
-            .timeout(crate::DEFAULT_CONNECT_TIMEOUT)
+            .timeout(timeout)
             .send()?
             .status()
             .as_u16();
