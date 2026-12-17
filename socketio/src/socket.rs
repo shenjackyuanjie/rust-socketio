@@ -7,7 +7,6 @@ use std::sync::{atomic::AtomicBool, Arc, Mutex};
 use std::time::{Duration, Instant};
 use std::{fmt::Debug, sync::atomic::Ordering};
 
-use super::{event::Event, payload::Payload};
 use crate::attachment::{incomplete_attachment, AttachmentCollector, ATTACHMENT_TIMEOUT};
 
 /// Handles communication in the `socket.io` protocol.
@@ -49,11 +48,9 @@ impl Socket {
     /// Disconnects from the server by sending a socket.io `Disconnect` packet. This results
     /// in the underlying engine.io transport to get closed as well.
     pub fn disconnect(&self) -> Result<()> {
+        self.mark_closed();
         if self.is_engineio_connected()? {
             self.engine_client.disconnect()?;
-        }
-        if self.connected.load(Ordering::Acquire) {
-            self.connected.store(false, Ordering::Release);
         }
         Ok(())
     }
@@ -81,24 +78,33 @@ impl Socket {
 
         // the packet, encoded as an engine.io message packet
         let engine_packet = EnginePacket::new(EnginePacketId::Message, Bytes::from(&packet));
-        self.engine_client.emit(engine_packet)?;
+        self.write_frame(engine_packet)?;
 
         if let Some(attachments) = packet.attachments {
             for attachment in attachments {
                 let engine_packet = EnginePacket::new(EnginePacketId::MessageBinary, attachment);
-                self.engine_client.emit(engine_packet)?;
+                self.write_frame(engine_packet)?;
             }
         }
 
         Ok(())
     }
 
-    /// Emits to certain event with given data. The data needs to be JSON,
-    /// otherwise this returns an `InvalidJson` error.
-    pub fn emit(&self, nsp: &str, event: Event, data: Payload) -> Result<()> {
-        let socket_packet = Packet::new_from_payload(data, event, nsp, None)?;
+    // A failed write can leave the peer waiting for the rest of a binary group.
+    // Retire the connection before releasing send_lock; never follow with another header.
+    fn write_frame(&self, packet: EnginePacket) -> Result<()> {
+        if let Err(error) = self.engine_client.emit(packet) {
+            self.retire();
+            return Err(error.into());
+        }
+        Ok(())
+    }
 
-        self.send(socket_packet)
+    pub(super) fn retire(&self) {
+        self.mark_closed();
+        let _ = self
+            .engine_client
+            .disconnect_with_timeout(Duration::from_secs(1));
     }
 
     pub(crate) fn confirm(&self, timeout: Duration) -> Result<()> {
@@ -143,6 +149,7 @@ impl Socket {
     fn poll_packet(&self, deadline: Option<Instant>) -> Result<Option<Packet>> {
         while self.connected.load(Ordering::Acquire) {
             match self.poll_engineio(deadline) {
+                Ok(Some(_)) if !self.connected.load(Ordering::Acquire) => return Ok(None),
                 Ok(Some(packet)) => {
                     if packet.packet_id == EnginePacketId::Message
                         || packet.packet_id == EnginePacketId::MessageBinary
@@ -150,11 +157,10 @@ impl Socket {
                         let packet = match self.handle_engineio_packet(packet, deadline) {
                             Ok(packet) => packet,
                             Err(error) => {
-                                self.mark_closed();
                                 if deadline.is_none() {
-                                    let _ = self
-                                        .engine_client
-                                        .disconnect_with_timeout(Duration::from_secs(1));
+                                    self.retire();
+                                } else {
+                                    self.mark_closed();
                                 }
                                 return Err(error);
                             }

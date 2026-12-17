@@ -162,6 +162,125 @@ async fn send_binary(peer: &mut Peer, data: &[u8]) {
 }
 
 #[tokio::test]
+async fn malformed_binary_ack_does_not_disable_sync_dispatch() {
+    let (listener, address) = listener().await;
+    let (report, mut events) = mpsc::unbounded_channel();
+    let errors = report.clone();
+    let dial = tokio::task::spawn_blocking(move || {
+        let client = rust_socketio::ClientBuilder::new(address)
+            .transport_type(TransportType::Websocket)
+            .reconnect(false)
+            .on(Event::Error, move |_, _| errors.send("error").unwrap())
+            .on("done", move |_, _| report.send("done").unwrap())
+            .connect_confirmed(WAIT)
+            .unwrap();
+        client
+            .emit_with_ack("request", json!(null), WAIT, |_, _| panic!("invalid ACK"))
+            .unwrap();
+        client
+    });
+    let mut peer = handshake(listener).await;
+    let client = timeout(WAIT, dial).await.unwrap().unwrap();
+    assert_eq!(
+        recv(&mut peer).await,
+        Message::text(r#"420["request",null]"#)
+    );
+    send(
+        &mut peer,
+        r#"461-0[{"_placeholder":true,"num":0},[{"_placeholder":true,"num":0}]]"#,
+    )
+    .await;
+    send_binary(&mut peer, &[1]).await;
+    send(&mut peer, r#"42["done"]"#).await;
+    for expected in ["error", "done"] {
+        assert_eq!(timeout(WAIT, events.recv()).await.unwrap(), Some(expected));
+    }
+    tokio::task::spawn_blocking(move || client.disconnect().unwrap())
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn sync_retires_acks_before_reconnect_and_reports_rejection() {
+    let (first, address) = listener().await;
+    let (next, target) = listener().await;
+    let (report, mut errors) = mpsc::unbounded_channel();
+    let (held, released) = tokio::sync::oneshot::channel::<()>();
+    let dial = tokio::task::spawn_blocking(move || {
+        let client = rust_socketio::ClientBuilder::new(address)
+            .transport_type(TransportType::Websocket)
+            .reconnect_on_disconnect(true)
+            .reconnect_delay(10, 20)
+            .on(Event::Error, move |error, _| report.send(error).unwrap())
+            .connect_confirmed(WAIT)
+            .unwrap();
+        client.set_reconnect_url(target).unwrap();
+        client
+            .emit_with_ack(
+                "request",
+                json!(null),
+                Duration::from_secs(60),
+                move |_, _| {
+                    let _held = &held;
+                    panic!("unexpected ACK");
+                },
+            )
+            .unwrap();
+        client
+    });
+    let mut peer = handshake(first).await;
+    let client = timeout(WAIT, dial).await.unwrap().unwrap();
+    assert_eq!(
+        recv(&mut peer).await,
+        Message::text(r#"420["request",null]"#)
+    );
+    send(&mut peer, "41").await;
+    assert_eq!(recv(&mut peer).await, Message::text("1"));
+    let (stream, _) = timeout(WAIT, next.accept()).await.unwrap().unwrap();
+    let mut candidate = engine_handshake(stream).await;
+    assert_eq!(recv(&mut candidate).await, Message::text("40"));
+    assert!(timeout(WAIT, released).await.unwrap().is_err());
+    send(&mut candidate, r#"44{"message":"denied"}"#).await;
+    let error = timeout(WAIT, errors.recv()).await.unwrap().unwrap();
+    assert!(
+        matches!(error, Payload::Text(values) if values[0].as_str().unwrap().contains("denied"))
+    );
+    tokio::task::spawn_blocking(move || client.disconnect().unwrap())
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn dropping_last_raw_client_releases_idle_ack() {
+    let (listener, address) = listener().await;
+    let (held, released) = tokio::sync::oneshot::channel::<()>();
+    let dial = tokio::task::spawn_blocking(move || {
+        let client = rust_socketio::ClientBuilder::new(address)
+            .transport_type(TransportType::Websocket)
+            .connect_raw_confirmed(WAIT)
+            .unwrap();
+        client
+            .emit_with_ack(
+                "request",
+                json!(null),
+                Duration::from_secs(60),
+                move |_, _| {
+                    let _held = &held;
+                    panic!("unexpected ACK");
+                },
+            )
+            .unwrap();
+    });
+    let mut peer = handshake(listener).await;
+    assert_eq!(
+        recv(&mut peer).await,
+        Message::text(r#"420["request",null]"#)
+    );
+    timeout(WAIT, dial).await.unwrap().unwrap();
+    assert!(timeout(WAIT, released).await.unwrap().is_err());
+}
+
+#[tokio::test]
 async fn sync_does_not_consume_a_text_event_as_a_missing_attachment() {
     let (listener, address) = listener().await;
     let (report, mut reports) = mpsc::unbounded_channel();
@@ -591,7 +710,9 @@ mod asynchronous {
                 (false, _, true) => {
                     let (release, wait) = oneshot::channel();
                     observed.send((body, release)).unwrap();
-                    timeout(WAIT, wait).await.unwrap().unwrap();
+                    if timeout(WAIT, wait).await.unwrap().is_err() {
+                        continue;
+                    }
                     "ok"
                 }
             };
@@ -676,6 +797,71 @@ mod asynchronous {
             "主动关闭前应已释放取消请求的 ACK"
         );
         finish_gated(&client, &mut requests, peer).await;
+    }
+
+    #[tokio::test]
+    async fn dropping_unconsumed_send_result_revokes_ack() {
+        let (listener, address) = listener().await;
+        let dial = tokio::spawn(
+            ClientBuilder::new(address)
+                .transport_type(TransportType::Websocket)
+                .connect_confirmed(WAIT),
+        );
+        let mut peer = handshake(listener).await;
+        let client = timeout(WAIT, dial).await.unwrap().unwrap().unwrap();
+        let (capture, released) = oneshot::channel::<()>();
+        let mut write = client
+            .emit_with_ack(
+                "request",
+                json!(null),
+                Duration::from_secs(60),
+                move |_, _| {
+                    let _capture = &capture;
+                    async { panic!("已取消的请求不应执行 ACK") }.boxed()
+                },
+            )
+            .boxed();
+        assert!(write.as_mut().now_or_never().is_none());
+        assert_eq!(
+            recv(&mut peer).await,
+            Message::text(r#"420["request",null]"#)
+        );
+        // 后续发送已经完成，证明首个发送任务已交还结果，但调用方没有再轮询它。
+        timeout(WAIT, client.emit("barrier", json!(null)))
+            .await
+            .unwrap()
+            .unwrap();
+        drop(write);
+        assert!(timeout(WAIT, released).await.unwrap().is_err());
+        client.disconnect().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn sync_failed_attachment_retires_transport_before_next_header() {
+        let (listener, address) = listener().await;
+        let (observed, mut requests) = mpsc::unbounded_channel();
+        let peer = tokio::spawn(gated_polling(listener, false, observed));
+        let upload = tokio::task::spawn_blocking(move || {
+            let client = rust_socketio::ClientBuilder::new(address.replacen("ws://", "http://", 1))
+                .transport_type(TransportType::Polling)
+                .connect_raw()
+                .unwrap();
+            assert!(client.emit("upload", vec![1u8]).is_err());
+            assert!(client.emit("after", json!(null)).is_err());
+            client.disconnect().unwrap();
+        });
+        gate_post(
+            &mut requests,
+            br#"451-["upload",{"_placeholder":true,"num":0}]"#,
+        )
+        .await
+        .send(())
+        .unwrap();
+        // 服务端已接受头，但附件 POST 没有响应就断开。
+        drop(gate_post(&mut requests, b"bAQ==").await);
+        gate_post(&mut requests, b"1").await.send(()).unwrap();
+        timeout(WAIT, upload).await.unwrap().unwrap();
+        peer.abort();
     }
 
     #[tokio::test]

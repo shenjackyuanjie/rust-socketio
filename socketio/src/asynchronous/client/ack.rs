@@ -1,4 +1,10 @@
-use std::time::Duration;
+use std::{
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    time::Duration,
+};
 
 use crate::asynchronous::client::callback::Callback;
 use tokio::time::Instant;
@@ -15,6 +21,7 @@ pub(crate) struct Ack {
     pub timeout: Duration,
     pub time_started: Instant,
     pub callback: Callback<DynAsyncCallback>,
+    pub cancelled: Arc<AtomicBool>,
 }
 impl crate::ack::AckEntry for Ack {
     fn id(&self) -> i32 {
@@ -22,6 +29,10 @@ impl crate::ack::AckEntry for Ack {
     }
 
     fn remaining(&self) -> Duration {
-        self.timeout.saturating_sub(self.time_started.elapsed())
+        if self.cancelled.load(Ordering::Acquire) {
+            Duration::ZERO
+        } else {
+            self.timeout.saturating_sub(self.time_started.elapsed())
+        }
     }
 }

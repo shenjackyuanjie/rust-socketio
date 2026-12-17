@@ -1,7 +1,10 @@
 use std::{
     ops::DerefMut,
     pin::Pin,
-    sync::{atomic::AtomicI32, Arc, OnceLock, Weak},
+    sync::{
+        atomic::{AtomicBool, AtomicI32, Ordering},
+        Arc, OnceLock, Weak,
+    },
 };
 
 use backoff::{backoff::Backoff, ExponentialBackoffBuilder};
@@ -39,8 +42,8 @@ enum DisconnectReason {
     Unknown,
     /// The server disconnected
     Server,
-    /// The server rejected the namespace handshake.
-    Rejected,
+    /// Namespace rejection or a fatal Socket.IO framing error.
+    Terminal,
 }
 
 /// Settings that can be updated before reconnecting to a server
@@ -112,6 +115,23 @@ type AckTable = Arc<PendingAcks>;
 struct PendingAcks {
     entries: RwLock<Vec<Ack>>,
     changed: Notify,
+}
+
+// The caller may drop its future even after the writer deposited a successful
+// result in the oneshot. Keep revocation with the caller, not the writer.
+struct CancelAckOnDrop<'a> {
+    cancelled: Arc<AtomicBool>,
+    changed: &'a Notify,
+    armed: bool,
+}
+
+impl Drop for CancelAckOnDrop<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.cancelled.store(true, Ordering::Release);
+            self.changed.notify_one();
+        }
+    }
 }
 
 /// A one-shot acknowledgement for an event sent by the server.
@@ -339,7 +359,7 @@ impl Client {
                     reconnect
                 }
                 DisconnectReason::Server => reconnect_on_disconnect,
-                DisconnectReason::Rejected => false,
+                DisconnectReason::Terminal => false,
             };
             if !should_reconnect {
                 return;
@@ -389,8 +409,11 @@ impl Client {
     async fn take_socket(&self) -> Option<InnerSocket> {
         // Lock order: socket -> ACKs. No concurrent emit can register an ACK on a retired socket.
         let mut socket = self.socket.write().await;
-        self.outstanding_acks.entries.write().await.clear();
-        socket.take()
+        let entries = std::mem::take(&mut *self.outstanding_acks.entries.write().await);
+        let retired = socket.take();
+        drop(socket);
+        drop(entries);
+        retired
     }
 
     async fn finish(&self) {
@@ -575,14 +598,22 @@ impl Client {
         let socket_packet =
             Packet::new_from_payload(data.into(), event.into(), &self.nsp, Some(id))?;
 
+        let mut guard = CancelAckOnDrop {
+            cancelled: Arc::default(),
+            changed: &self.outstanding_acks.changed,
+            armed: true,
+        };
         let ack = Ack {
+            cancelled: guard.cancelled.clone(),
             id,
             time_started: Instant::now(),
             timeout,
             callback: Callback::<DynAsyncCallback>::new(callback),
         };
 
-        self.send_request(socket_packet, Some(ack)).await
+        self.send_request(socket_packet, Some(ack)).await?;
+        guard.armed = false;
+        Ok(())
     }
 
     async fn send_request(&self, packet: Packet, ack: Option<Ack>) -> Result<()> {
@@ -632,18 +663,14 @@ impl Client {
                     lease.send_if(packet, || !reply.is_closed() && !*stop.borrow()).await
                 } => sent,
             };
-            let cleanup = async move {
-                if let (Some(acks), Some(id)) = (registry, id) {
-                    acks.entries.write().await.retain(|ack| ack.id != id);
-                    acks.changed.notify_one();
-                }
-            };
             if sent.is_err() {
-                cleanup.await;
-                let _ = reply.send(sent);
-            } else if reply.send(sent).is_err() {
-                cleanup.await;
+                if let (Some(acks), Some(id)) = (registry, id) {
+                    let removed = crate::ack::take(&mut *acks.entries.write().await, id);
+                    acks.changed.notify_one();
+                    drop(removed);
+                }
             }
+            let _ = reply.send(sent);
             drop(lease);
         });
         result.await.unwrap_or(Err(Error::StoppedEngineIoSocket))
@@ -689,10 +716,9 @@ impl Client {
         let Some(id) = socket_packet.id else {
             return Ok(());
         };
-        // 超时的条目在 `take` 里已经被清掉，能取出来的一定还在期限内。
         let ack = crate::ack::take(&mut *self.outstanding_acks.entries.write().await, id);
         self.outstanding_acks.changed.notify_one();
-        let Some(mut ack) = ack else {
+        let Some(mut ack) = ack.filter(|ack| !crate::ack::AckEntry::is_expired(ack)) else {
             return Ok(());
         };
 
@@ -700,8 +726,11 @@ impl Client {
             PacketId::BinaryAck => Some(socket_packet.binary_payload()?),
             _ => socket_packet.data.clone().map(Payload::from),
         };
+        // Binary reconstruction can be expensive: recheck cancellation before delivery.
         if let Some(payload) = payload {
-            ack.callback.deref_mut()(payload, self.clone()).await;
+            if !self.is_stopping() && !ack.cancelled.load(Ordering::Acquire) {
+                ack.callback.deref_mut()(payload, self.clone()).await;
+            }
         }
         Ok(())
     }
@@ -746,7 +775,6 @@ impl Client {
                 PacketId::Ack | PacketId::BinaryAck => {
                     if let Err(err) = self.handle_ack(packet).await {
                         self.callback(&Event::Error, err.to_string()).await?;
-                        return Err(err);
                     }
                 }
                 PacketId::BinaryEvent => {
@@ -771,8 +799,9 @@ impl Client {
                     }
                 }
                 PacketId::ConnectError => {
-                    *self.disconnect_reason.write().await = DisconnectReason::Rejected;
-                    self.outstanding_acks.entries.write().await.clear();
+                    *self.disconnect_reason.write().await = DisconnectReason::Terminal;
+                    let entries = std::mem::take(&mut *self.outstanding_acks.entries.write().await);
+                    drop(entries);
                     self.callback(&Event::Error, packet.namespace_rejection().to_string())
                         .await?;
                     if let Some(socket) = self.socket.read().await.as_ref() {
@@ -804,7 +833,9 @@ impl Client {
                 // end the stream if the underlying one is closed
                 None => None,
                 Some(Err(err)) => {
-                    // call the error callback
+                    if !err.is_transport_failure() {
+                        *self.disconnect_reason.write().await = DisconnectReason::Terminal;
+                    }
                     match self.callback(&Event::Error, err.to_string()).await {
                         Err(callback_err) => Some((Err(callback_err), socket)),
                         Ok(_) => Some((Err(err), socket)),
@@ -861,6 +892,7 @@ mod test {
 
     fn test_ack(id: i32, timeout: Duration, elapsed: Duration) -> Ack {
         Ack {
+            cancelled: Arc::default(),
             id,
             timeout,
             time_started: tokio::time::Instant::now() - elapsed,
@@ -889,7 +921,6 @@ mod test {
             .namespace("/compat")
             .auth(json!({"mode":"compat"}))
             .transport_type(TransportType::WebsocketUpgrade)
-            .reconnect(false)
             .on_with_ack("serverRequest", |args, _, responder| {
                 async move {
                     assert!(matches!(args, Payload::Text(args) if args.len() == 3));
@@ -948,6 +979,9 @@ mod test {
         assert!(
             matches!(too_many, Payload::Text(values) if values[0].as_str().unwrap().contains("11 binary attachments"))
         );
+        // A protocol limit is not a transient transport failure. Even with default
+        // retries, all handlers must be released rather than opening another socket.
+        assert_eq!(timeout(wait, reports.recv()).await.unwrap(), None);
         client.disconnect().await?;
         Ok(())
     }

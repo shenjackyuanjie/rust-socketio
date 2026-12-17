@@ -1,14 +1,13 @@
 # How the CI pipelines are set up
 
-This document explains how the CI pipeline is set up. Generally, the pipeline runs on ever push to the `main` branch or on a pull request.
+This document explains how the CI pipeline is set up. Generally, the pipeline runs on every push to the `main` branch or on a pull request.
 There are three different pipelines:
 
   *  Build and Codestyle: Tries to build the application and checks the code quality and formatting through `cargo clippy` and `cargo fmt`. 
      If you'd like to trigger this manually, run `make checks` in the project root.
-  *  Build and test: Builds the code and kicks of a docker container containing the socket.io and engine.io servers. Then the tests run against the servers. The servers code should not be changed as the clients' tests assume certain events to fire e.g. an ack gets acked or a certain namespace exists. Two servers are started:
-      * An engine.io server with some callbacks that send normal string data.
-      * A _safe_ engine.io server with some callbacks that send normal string data. Generate keys for TLS with `./ci/keygen.sh localhost 127.0.0.1`. This server is used for tests using `wss://` and `https://`.
-      * A socket.io server which sends string and binary data, handles acks, etc.
+  *  Build and test: Starts seven Engine.IO and Socket.IO fixtures in a Docker container, then runs the workspace tests against them. The fixtures cover:
+      * Engine.IO polling, WebSocket upgrades and TLS (`wss://` and `https://`).
+      * Socket.IO events, authentication, binary attachments, acknowledgements in both directions and reconnects.
   * Generate coverage: This action acts like the `Build and test` action, but generates a coverage report as well. Afterward the coverage report is uploaded to codecov.io.
     This action also collects the docker server logs and uploads them as an artifact.
 
@@ -21,14 +20,19 @@ As some tests depend on a running engine.io/socket.io server, you will need to p
 sections below for multiple options to do this.
 
 You will also need to create a self-signed certificate for the secure engine.io server. This can be done with the
-helper script `/ci/keygen.sh`. Please make sure to also import the generated ca and server certificates into your
-system (i.e. Keychain Access for MacOS, /usr/local/share/ca-certificates/ for linux) and make sure they are "always
-trusted".
+helper script `./ci/keygen.sh localhost 127.0.0.1`. The test clients load `ci/cert/ca.crt` directly; no system-wide
+certificate installation is needed.
 
 ## Running server processes manually via nodejs
 
-If you'd like to run the full test suite locally, you need to run the seven server instances as well (see files in `ci/`
-folder). You could do this manually by running them all with node:
+From `ci/`, use Node.js 26.15.0 and install the locked dependencies (Socket.IO 4.8.4 and Engine.IO 6.6.13)
+with the same command as the Docker build:
+
+```
+npm ci --ignore-scripts --no-audit --no-fund
+```
+
+Then run each of the seven services in a separate terminal from `ci/`:
 
 ```
 node engine-io.js 
@@ -46,19 +50,18 @@ If you'd like to see debug log as well, export this environment variable beforeh
 export DEBUG=*
 ```
 
-Install the pinned test dependencies from the `ci/` directory before starting the services:
+With the fixtures running, run both test configurations from the repository root:
 
 ```
-npm ci
+cargo test --workspace --all-features
+cargo test --workspace --features rust_socketio/async
 ```
-
-The fixtures use Node.js 26, Socket.IO 4.8.4 and Engine.IO 6.6.13. The Docker build uses the same
-committed `package-lock.json` as local runs.
 
 ## Running server processes in a Docker container
 
 As running all the node scripts manually is pretty tedious, you can also use a prepared docker container, which can be
-built with the Dockerfile located in the `ci/` folder:
+built with the Dockerfile located in the `ci/` folder. Use LF line endings for `ci/start_test_server.sh`
+when building a Linux image from a Windows checkout:
 
 ```
 docker build -t test_suite:latest ci

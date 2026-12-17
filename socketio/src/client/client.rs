@@ -240,8 +240,6 @@ impl Client {
             return Err(Error::ReconnectFailed());
         }
 
-        // 旧连接上没等到响应的 ACK 不会再回来，换代前先摘掉。
-        client.clear_acks();
         *client = new_client;
 
         Ok(())
@@ -276,13 +274,6 @@ impl Client {
     fn flush_close(&self) {
         if let Ok(client) = self.client.read() {
             client.flush_close_notification();
-        }
-    }
-
-    /// 丢弃当前连接的待确认 ACK（连接已经结束，回调不会再被调用）。
-    fn clear_acks(&self) {
-        if let Ok(client) = self.client.read() {
-            client.clear_acks();
         }
     }
 
@@ -334,16 +325,18 @@ impl Client {
                 }
             };
 
-            // 无论重连成功与否，旧连接的 ACK 都不再有效；彻底收尾时一并摘掉。
-            // 关闭通知若曾在回调里被推迟，这里补发一次（此时不在回调栈上）。
+            // 关闭通知若曾在回调里被推迟，此时已不在回调栈上。
+            self_clone.flush_close();
             if !should_reconnect {
-                self_clone.flush_close();
-                self_clone.clear_acks();
                 break;
             }
-            if self_clone.reconnect().is_err() {
-                self_clone.flush_close();
-                self_clone.clear_acks();
+            if let Err(error) = self_clone.reconnect() {
+                if matches!(error, Error::NamespaceRejected(_)) && !self_clone.user_stopped() {
+                    let current = self_clone.client.read().map(|client| client.clone());
+                    if let Ok(client) = current {
+                        let _ = client.callback(&Event::Error, error.to_string());
+                    }
+                }
                 break;
             }
         });

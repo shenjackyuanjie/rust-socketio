@@ -61,6 +61,16 @@ pub enum Error {
 pub(crate) type Result<T> = std::result::Result<T, Error>;
 
 impl Error {
+    /// 读取失败中，仅传输错误和附件中断允许重连。
+    pub(crate) fn is_transport_failure(&self) -> bool {
+        matches!(
+            self,
+            Self::IncompleteResponseFromEngineIo(_)
+                | Self::StoppedEngineIoSocket
+                | Self::AttachmentTimeout
+        )
+    }
+
     /// 底层连接已经关闭时返回 `true`（目前只识别 WebSocket 的 `AlreadyClosed`）。
     pub fn is_already_closed(&self) -> bool {
         match self {

@@ -39,6 +39,19 @@ impl crate::ack::AckEntry for Ack {
 
 #[derive(Default)]
 struct PendingAcks {
+    queue: Arc<AckQueue>,
+}
+
+// The timer owns only the queue. Dropping the last raw client must wake it
+// and release pending callbacks even when their deadlines are far away.
+impl Drop for PendingAcks {
+    fn drop(&mut self) {
+        self.clear();
+    }
+}
+
+#[derive(Default)]
+struct AckQueue {
     state: Mutex<AckState>,
     changed: Condvar,
 }
@@ -50,20 +63,39 @@ struct AckState {
 }
 
 impl PendingAcks {
-    fn insert(self: &Arc<Self>, ack: Ack) -> Result<()> {
-        let mut state = self.state.lock()?;
+    fn insert(&self, ack: Ack) -> Result<()> {
+        let mut state = self.queue.state.lock()?;
         if !state.reaping {
-            let table = self.clone();
+            let table = self.queue.clone();
             std::thread::Builder::new()
                 .name("socketio-ack-expiry".into())
                 .spawn(move || table.expire())?;
             state.reaping = true;
         }
         state.entries.push(ack);
-        self.changed.notify_one();
+        self.queue.changed.notify_one();
         Ok(())
     }
 
+    fn take(&self, id: i32) -> Result<Option<Ack>> {
+        let mut state = self.queue.state.lock()?;
+        let ack = crate::ack::take(&mut state.entries, id);
+        self.queue.changed.notify_one();
+        drop(state);
+        Ok(ack.filter(|ack| !crate::ack::AckEntry::is_expired(ack)))
+    }
+
+    fn clear(&self) {
+        if let Ok(mut state) = self.queue.state.lock() {
+            let entries = std::mem::take(&mut state.entries);
+            drop(state);
+            self.queue.changed.notify_one();
+            drop(entries);
+        }
+    }
+}
+
+impl AckQueue {
     fn expire(&self) {
         let Ok(mut state) = self.state.lock() else {
             return;
@@ -86,22 +118,6 @@ impl PendingAcks {
                 return;
             };
             state = next;
-        }
-    }
-
-    fn take(&self, id: i32) -> Result<Option<Ack>> {
-        let mut state = self.state.lock()?;
-        let ack = crate::ack::take(&mut state.entries, id);
-        self.changed.notify_one();
-        Ok(ack)
-    }
-
-    fn clear(&self) {
-        if let Ok(mut state) = self.state.lock() {
-            let entries = std::mem::take(&mut state.entries);
-            drop(state);
-            self.changed.notify_one();
-            drop(entries);
         }
     }
 }
@@ -231,7 +247,8 @@ impl RawClient {
         E: Into<Event>,
         D: Into<Payload>,
     {
-        self.socket.emit(&self.nsp, event.into(), data.into())
+        let packet = Packet::new_from_payload(data.into(), event.into(), &self.nsp, None)?;
+        self.socket.send_if(packet, || !self.stop_requested())
     }
 
     /// Disconnects this client from the server by sending a `socket.io` closing
@@ -348,7 +365,10 @@ impl RawClient {
 
         // 发送是阻塞调用，别握着 ACK 表：否则同一时刻到达的其它响应会被
         // 堵在这里，等到取锁时已经过期。
-        if let Err(err) = self.socket.send(socket_packet) {
+        if let Err(err) = self
+            .socket
+            .send_if(socket_packet, || !self.stop_requested())
+        {
             // 请求没发出去就不会有响应，立刻把这条摘掉。
             let _ = self.outstanding_acks.take(id);
             return Err(err);
@@ -364,12 +384,7 @@ impl RawClient {
                     self.socket.mark_closed();
                     self.clear_acks();
                     // 缺失附件和引擎层失败都可能是传输中断；其它协议错误不重连。
-                    if matches!(
-                        err,
-                        Error::IncompleteResponseFromEngineIo(_)
-                            | Error::StoppedEngineIoSocket
-                            | Error::AttachmentTimeout
-                    ) {
+                    if err.is_transport_failure() {
                         self.notify_close(CloseReason::TransportClose);
                     }
                     self.callback(&Event::Error, err.to_string())?;
@@ -384,6 +399,7 @@ impl RawClient {
                     }
                 }
                 Ok(None) => {
+                    self.clear_acks();
                     // 传输层关闭：与异步客户端一致，补一次 `Event::Close`，
                     // 让调用方知道是断链而不是正常收尾。
                     self.notify_close(CloseReason::TransportClose);
@@ -474,7 +490,7 @@ impl RawClient {
         self.close_reason.lock().ok().and_then(|slot| slot.clone())
     }
 
-    fn callback<P: Into<Payload>>(&self, event: &Event, payload: P) -> Result<()> {
+    pub(super) fn callback<P: Into<Payload>>(&self, event: &Event, payload: P) -> Result<()> {
         self.event_callback(event, payload.into(), None)
     }
 
@@ -537,7 +553,7 @@ impl RawClient {
             return Ok(());
         };
 
-        // 超时的条目在 `take` 里已经被清掉，能取出来的一定还在期限内。
+        // `take` 不交付已超时的条目。
         // 官方实现同样在超时后直接丢弃 ack id：
         // https://github.com/socketio/socket.io-client/blob/main/lib/socket.ts#L467-L495
         let Some(mut ack) = self.outstanding_acks.take(id)? else {
@@ -549,7 +565,9 @@ impl RawClient {
             _ => socket_packet.data.clone().map(Payload::from),
         };
         if let Some(payload) = payload {
-            ack.callback.deref_mut()(payload, self.clone());
+            if !self.stop_requested() {
+                ack.callback.deref_mut()(payload, self.clone());
+            }
         }
         Ok(())
     }
@@ -589,8 +607,8 @@ impl RawClient {
             match packet.packet_type {
                 PacketId::Ack | PacketId::BinaryAck => {
                     if let Err(err) = self.handle_ack(packet) {
+                        // All attachments were consumed. A malformed ACK must not stop the poll thread.
                         self.callback(&Event::Error, err.to_string())?;
-                        return Err(err);
                     }
                 }
                 PacketId::BinaryEvent => {
@@ -602,14 +620,16 @@ impl RawClient {
                     self.callback(&Event::Connect, "")?;
                 }
                 PacketId::Disconnect => {
+                    self.clear_acks();
                     self.notify_close(CloseReason::IOServerDisconnect);
+                    self.socket.retire();
                 }
                 PacketId::ConnectError => {
                     let error = packet.namespace_rejection();
                     self.clear_acks();
                     let reported = self.callback(&Event::Error, error.to_string());
                     // 不再消费后续 Socket.IO 包；只关闭底层 Engine.IO。
-                    let _ = self.socket.disconnect();
+                    self.socket.retire();
                     reported?;
                     return Err(error);
                 }

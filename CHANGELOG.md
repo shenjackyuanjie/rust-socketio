@@ -60,7 +60,12 @@ The format is based on [Keep a Changelog], and this project adheres to
   单个纯二进制参数仍是 `Payload::Binary`；混合或嵌套参数是 `Payload::Text`，
   其中二进制值为 `{"type":"Buffer","base64":"…"}`。
 - 二进制附件共用 15 秒接收期限；心跳不重置期限，普通文本帧不再被误收为附件。
-  缺附件或组包中断时结束该连接。Engine.IO 保留 WebSocket 原生二进制帧的 `MessageBinary` 类型。
+  缺附件或组包中断时结束该连接。附件数量超限等 Socket.IO 帧格式错误不再触发异步自动重连。
+  Engine.IO 保留 WebSocket 原生二进制帧的 `MessageBinary` 类型。
+- 二进制报文的占位符须与附件一一对应，避免重复展开同一附件。已收齐附件但占位符有误的
+  ACK 触发 `error`，不会中止后续事件分发。
+- 同步发送失败后不再复用可能只写入部分报文的连接。收到命名空间断开时，重连前释放旧代
+  ACK 并关闭底层连接；确认式重连被拒绝时也会触发 `error`。
 - Engine.IO WebSocket 文本写入在本地拒绝无效 UTF-8 时会返回错误，但保留连接。
 
 ### Added
@@ -73,7 +78,9 @@ The format is based on [Keep a Changelog], and this project adheres to
 - 每条入站 Socket.IO 二进制报文最多接收 10 个附件，与 Socket.IO 4.8.4 默认解析器一致。
 - 同步客户端由关闭原因选用相应的重连开关，`reconnect(false)` 只禁用传输错误重连。
 - 同步与异步客户端在 ACK 到期时释放待确认的回调，即使连接没有业务流量。
-  异步发送在调用方放弃结果时也清理尚未交付的 ACK；已提交的二进制组仍完整发送。
+  即使异步写入已完成，调用方在取走发送结果前丢弃 future 也会撤销尚未交付的 ACK；
+  仅取消调用方不会截断已提交的二进制附件组。最后一个同步 `RawClient` 释放时，
+  回收线程不再独自持有未到期的 ACK 回调。
 - 尚不支持 Socket.IO 连接状态恢复（`pid` / offset）、WebSocket `permessage-deflate` 与 WebTransport；这些是服务端的可选功能。
 - CI 测试服务升级至 Socket.IO 4.8.4 / Engine.IO 6.6.13，Node.js 26 下通过提交的 npm 锁文件复现。
 

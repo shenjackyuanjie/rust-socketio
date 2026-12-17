@@ -30,13 +30,6 @@ pub(crate) trait AckEntry {
     }
 }
 
-/// 清掉已经超时的 ACK。
-///
-/// 没有这一步，一直等不到响应的请求会永久留在表里，长跑进程越积越多。
-pub(crate) fn prune_expired<T: AckEntry>(acks: &mut Vec<T>) {
-    acks.retain(|ack| !ack.is_expired());
-}
-
 /// Reapers drop callbacks after releasing the queue lock.
 pub(crate) fn extract_expired<T: AckEntry>(acks: &mut Vec<T>) -> Vec<T> {
     acks.extract_if(.., |ack| ack.is_expired()).collect()
@@ -50,9 +43,8 @@ pub(crate) fn next_expiry<T: AckEntry>(acks: &[T]) -> Option<Duration> {
         .map(|wait| wait.min(Duration::from_secs(3600)))
 }
 
-/// 取走指定 id 的 ACK；已经超时的先被清掉，当作不存在。
+/// 只摘走指定条目；调用方解锁后再检查期限、释放用户捕获的对象。
 pub(crate) fn take<T: AckEntry>(acks: &mut Vec<T>, id: i32) -> Option<T> {
-    prune_expired(acks);
     acks.iter()
         .position(|ack| ack.id() == id)
         .map(|index| acks.remove(index))

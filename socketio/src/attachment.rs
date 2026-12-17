@@ -63,18 +63,27 @@ impl AttachmentCollector {
 
 /// 按原索引重建参数；单个纯二进制参数继续使用已有的 `Payload::Binary`。
 pub(crate) fn reconstruct(mut args: Vec<Value>, attachments: &[Bytes]) -> Result<Payload> {
-    if let [arg] = args.as_slice() {
-        if let Some(bytes) = resolve_placeholder(arg, attachments)? {
+    // Each placeholder consumes one slot. Reusing an index would duplicate the
+    // base64 output without counting towards the attachment limit.
+    let mut slots: Vec<_> = attachments.iter().map(Some).collect();
+    if let ([arg], [_]) = (args.as_slice(), attachments) {
+        if let Some(bytes) = resolve_placeholder(arg, &mut slots)? {
             return Ok(Payload::Binary(bytes.clone()));
         }
     }
     for arg in &mut args {
-        restore_value(arg, attachments)?;
+        restore_value(arg, &mut slots)?;
+    }
+    if slots.iter().any(Option::is_some) {
+        return Err(Error::InvalidPacket());
     }
     Ok(Payload::Text(args))
 }
 
-fn resolve_placeholder<'a>(value: &Value, attachments: &'a [Bytes]) -> Result<Option<&'a Bytes>> {
+fn resolve_placeholder<'a>(
+    value: &Value,
+    attachments: &mut [Option<&'a Bytes>],
+) -> Result<Option<&'a Bytes>> {
     if value.get("_placeholder").and_then(Value::as_bool) != Some(true) {
         return Ok(None);
     }
@@ -82,12 +91,13 @@ fn resolve_placeholder<'a>(value: &Value, attachments: &'a [Bytes]) -> Result<Op
         .get("num")
         .and_then(Value::as_u64)
         .and_then(|num| usize::try_from(num).ok())
-        .and_then(|index| attachments.get(index))
+        .and_then(|index| attachments.get_mut(index))
+        .and_then(Option::take)
         .map(Some)
         .ok_or(Error::InvalidPacket())
 }
 
-fn restore_value(value: &mut Value, attachments: &[Bytes]) -> Result<()> {
+fn restore_value(value: &mut Value, attachments: &mut [Option<&Bytes>]) -> Result<()> {
     if let Some(bytes) = resolve_placeholder(value, attachments)? {
         *value = json!({"type": "Buffer", "base64": STANDARD.encode(bytes)});
     } else {
