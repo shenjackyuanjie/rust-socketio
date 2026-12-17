@@ -417,6 +417,28 @@ mod asynchronous {
     }
 
     #[tokio::test]
+    async fn shutdown_does_not_send_a_namespace_frame_after_an_interrupted_binary_header() {
+        let (listener, address) = listener().await;
+        let (observed, mut requests) = mpsc::unbounded_channel();
+        let peer = tokio::spawn(stalled_polling(listener, observed, None));
+        let client = polling_client(address).await;
+        let mut upload = Box::pin(client.emit("upload", vec![0u8, 0x1e, 0xff]));
+        tokio::select! {
+            body = next_post(&mut requests) => {
+                assert_eq!(body, br#"451-["upload",{"_placeholder":true,"num":0}]"#);
+            }
+            result = &mut upload => panic!("首帧尚未确认：{result:?}"),
+        }
+
+        timeout(WAIT, client.disconnect()).await.unwrap().unwrap();
+        assert!(timeout(WAIT, upload).await.unwrap().is_err());
+        // Engine.IO Close is not passed to the Socket.IO attachment decoder.
+        assert_eq!(next_post(&mut requests).await, b"1");
+        peer.abort();
+        assert!(peer.await.unwrap_err().is_cancelled());
+    }
+
+    #[tokio::test]
     async fn shutdown_releases_unpolled_sends() {
         for with_ack in [false, true] {
             let (listener, address) = listener().await;
