@@ -9,9 +9,9 @@ use std::{pin::Pin, sync::Arc};
 use tokio::sync::RwLock;
 use url::Url;
 
-use crate::asynchronous::generator::StreamGenerator;
 use crate::TlsConfig;
-use crate::{asynchronous::transport::AsyncTransport, error::Result, Error};
+use crate::asynchronous::generator::StreamGenerator;
+use crate::{Error, asynchronous::transport::AsyncTransport, error::Result};
 
 /// An asynchronous polling type. Makes use of the nonblocking reqwest types and
 /// methods.

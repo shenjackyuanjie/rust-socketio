@@ -3,11 +3,11 @@ use crate::packet::{Packet, PacketId};
 use bytes::Bytes;
 use rust_engineio::{Client as EngineClient, Packet as EnginePacket, PacketId as EnginePacketId};
 use std::convert::TryFrom;
-use std::sync::{atomic::AtomicBool, Arc, Mutex};
+use std::sync::{Arc, Mutex, atomic::AtomicBool};
 use std::time::{Duration, Instant};
 use std::{fmt::Debug, sync::atomic::Ordering};
 
-use crate::attachment::{incomplete_attachment, AttachmentCollector, ATTACHMENT_TIMEOUT};
+use crate::attachment::{ATTACHMENT_TIMEOUT, AttachmentCollector, incomplete_attachment};
 
 /// Handles communication in the `socket.io` protocol.
 #[derive(Clone, Debug)]

@@ -39,7 +39,7 @@ pub mod util {
 
     #[cfg(feature = "_rustls-tls")]
     pub fn tls_connector() -> Result<rustls::ClientConfig, Error> {
-        use rustls::pki_types::{pem::PemObject, CertificateDer};
+        use rustls::pki_types::{CertificateDer, pem::PemObject};
 
         let mut root_store = rustls::RootCertStore::empty();
         for cert in CertificateDer::pem_slice_iter(&cert_bytes()?) {
@@ -220,8 +220,8 @@ mod criterion_wrappers {
 pub mod tests {
     use bytes::Bytes;
     use rust_engineio::{
-        asynchronous::{Client, ClientBuilder},
         Error, Packet, PacketId,
+        asynchronous::{Client, ClientBuilder},
     };
     use url::Url;
 

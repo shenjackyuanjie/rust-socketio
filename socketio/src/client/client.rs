@@ -5,12 +5,12 @@ use std::{
 
 use super::{ClientBuilder, RawClient};
 use crate::{
+    Error,
     error::Result,
     packet::{Packet, PacketId},
-    Error,
 };
 pub(crate) use crate::{event::CloseReason, event::Event, payload::Payload};
-use backoff::{backoff::Backoff, ExponentialBackoffBuilder};
+use backoff::{ExponentialBackoffBuilder, backoff::Backoff};
 
 #[derive(Clone)]
 pub struct Client {
@@ -292,50 +292,54 @@ impl Client {
     fn poll_callback(&self) {
         let mut self_clone = self.clone();
         // Use thread to consume items in iterator in order to call callbacks
-        std::thread::spawn(move || loop {
-            // 驱动一次连接的全部回调，直到连接结束。
-            for item in self_clone.iter() {
-                match item {
-                    // 服务端断开本命名空间后不必再消费这条连接，原因已经记好。
-                    Ok(Packet {
-                        packet_type: PacketId::Disconnect,
-                        ..
-                    }) => break,
-                    // 底层已经报错，连接不可再用，交给下面的原因判定处理。
-                    Err(_) => break,
-                    Ok(_) => {}
-                }
-            }
-
-            // 三种退出原因各自决定是否重连，别再把它们混成一个"传输错误"。
-            // 用户在 `Close` 回调里调 `disconnect()` 也会置停止标志，这里一并尊重。
-            let should_reconnect = if self_clone.user_stopped() {
-                false
-            } else {
-                match self_clone.close_reason() {
-                    // 手动断开：不重连。
-                    Some(CloseReason::IOClientDisconnect) => false,
-                    // 服务端踢下：默认不重连，与官方客户端一致。
-                    Some(CloseReason::IOServerDisconnect) => self_clone.reconnect_on_disconnect(),
-                    // 传输层断开：只有显式允许重连时才重连。
-                    Some(CloseReason::TransportClose) => self_clone.reconnect_enabled(),
-                    None => false,
-                }
-            };
-
-            // 关闭通知若曾在回调里被推迟，此时已不在回调栈上。
-            self_clone.flush_close();
-            if !should_reconnect {
-                break;
-            }
-            if let Err(error) = self_clone.reconnect() {
-                if matches!(error, Error::NamespaceRejected(_)) && !self_clone.user_stopped() {
-                    let current = self_clone.client.read().map(|client| client.clone());
-                    if let Ok(client) = current {
-                        let _ = client.callback(&Event::Error, error.to_string());
+        std::thread::spawn(move || {
+            loop {
+                // 驱动一次连接的全部回调，直到连接结束。
+                for item in self_clone.iter() {
+                    match item {
+                        // 服务端断开本命名空间后不必再消费这条连接，原因已经记好。
+                        Ok(Packet {
+                            packet_type: PacketId::Disconnect,
+                            ..
+                        }) => break,
+                        // 底层已经报错，连接不可再用，交给下面的原因判定处理。
+                        Err(_) => break,
+                        Ok(_) => {}
                     }
                 }
-                break;
+
+                // 三种退出原因各自决定是否重连，别再把它们混成一个"传输错误"。
+                // 用户在 `Close` 回调里调 `disconnect()` 也会置停止标志，这里一并尊重。
+                let should_reconnect = if self_clone.user_stopped() {
+                    false
+                } else {
+                    match self_clone.close_reason() {
+                        // 手动断开：不重连。
+                        Some(CloseReason::IOClientDisconnect) => false,
+                        // 服务端踢下：默认不重连，与官方客户端一致。
+                        Some(CloseReason::IOServerDisconnect) => {
+                            self_clone.reconnect_on_disconnect()
+                        }
+                        // 传输层断开：只有显式允许重连时才重连。
+                        Some(CloseReason::TransportClose) => self_clone.reconnect_enabled(),
+                        None => false,
+                    }
+                };
+
+                // 关闭通知若曾在回调里被推迟，此时已不在回调栈上。
+                self_clone.flush_close();
+                if !should_reconnect {
+                    break;
+                }
+                if let Err(error) = self_clone.reconnect() {
+                    if matches!(error, Error::NamespaceRejected(_)) && !self_clone.user_stopped() {
+                        let current = self_clone.client.read().map(|client| client.clone());
+                        if let Ok(client) = current {
+                            let _ = client.callback(&Event::Error, error.to_string());
+                        }
+                    }
+                    break;
+                }
             }
         });
     }
@@ -373,8 +377,8 @@ mod test {
     };
 
     use super::*;
-    use crate::error::Result;
     use crate::ClientBuilder;
+    use crate::error::Result;
     use serde_json::json;
     use serial_test::serial;
     use std::time::{Duration, SystemTime};

@@ -7,7 +7,7 @@ use rust_engineio::{
 use std::{collections::HashMap, time::Duration};
 use url::Url;
 
-use crate::{error::Result, Event, Payload, TlsConfig, TransportType};
+use crate::{Event, Payload, TlsConfig, TransportType, error::Result};
 
 use super::{
     callback::{

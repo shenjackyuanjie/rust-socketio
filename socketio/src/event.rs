@@ -2,7 +2,7 @@ use std::fmt::{Display, Formatter, Result as FmtResult};
 
 use serde_json::Value;
 
-use crate::{error::Result, Error, Payload};
+use crate::{Error, Payload, error::Result};
 
 /// The first string is the event name, even when there are no arguments.
 pub(crate) fn parse_event(data: Option<&str>) -> Result<Option<(Event, Payload)>> {

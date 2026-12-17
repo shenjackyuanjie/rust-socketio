@@ -2,19 +2,19 @@ use std::{
     ops::DerefMut,
     pin::Pin,
     sync::{
-        atomic::{AtomicBool, AtomicI32, Ordering},
         Arc, OnceLock, Weak,
+        atomic::{AtomicBool, AtomicI32, Ordering},
     },
 };
 
-use backoff::{backoff::Backoff, ExponentialBackoffBuilder};
-use futures_util::{future::BoxFuture, stream, Stream, StreamExt};
+use backoff::{ExponentialBackoffBuilder, backoff::Backoff};
+use futures_util::{Stream, StreamExt, future::BoxFuture, stream};
 use log::{error, trace};
 use rust_engineio::header::{HeaderMap, HeaderValue};
 use tokio::{
     runtime::Handle,
-    sync::{oneshot, watch, Notify, OwnedRwLockReadGuard, RwLock},
-    time::{sleep, timeout, Duration, Instant},
+    sync::{Notify, OwnedRwLockReadGuard, RwLock, oneshot, watch},
+    time::{Duration, Instant, sleep, timeout},
 };
 
 use super::{
@@ -23,10 +23,10 @@ use super::{
     callback::{Callback, DynAsyncCallback},
 };
 use crate::{
+    CloseReason, Event, Payload,
     asynchronous::socket::Socket as InnerSocket,
     error::{Error, Result},
     packet::{Packet, PacketId},
-    CloseReason, Event, Payload,
 };
 
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
@@ -855,8 +855,8 @@ mod test {
 
     use std::{
         sync::{
-            atomic::{AtomicI32, AtomicUsize, Ordering},
             Arc,
+            atomic::{AtomicI32, AtomicUsize, Ordering},
         },
         time::Duration,
     };
@@ -866,23 +866,23 @@ mod test {
     use serde_json::json;
     use serial_test::serial;
     use tokio::{
-        sync::{mpsc, Mutex},
+        sync::{Mutex, mpsc},
         time::{sleep, timeout},
     };
 
     use crate::{
+        CloseReason, Event, Payload, TransportType,
         asynchronous::{
+            ReconnectSettings,
             client::{
                 ack::Ack,
                 builder::ClientBuilder,
                 callback::{Callback, DynAsyncCallback},
                 client::Client,
             },
-            ReconnectSettings,
         },
         error::Result,
         packet::{Packet, PacketId},
-        CloseReason, Event, Payload, TransportType,
     };
 
     use rust_engineio::test::tls_connector;
@@ -1139,24 +1139,28 @@ mod test {
 
         assert!(socket.emit("message", json!("Hello World")).await.is_ok());
 
-        assert!(socket
-            .emit("binary", Bytes::from_static(&[46, 88]))
-            .await
-            .is_ok());
+        assert!(
+            socket
+                .emit("binary", Bytes::from_static(&[46, 88]))
+                .await
+                .is_ok()
+        );
 
-        assert!(socket
-            .emit_with_ack(
-                "binary",
-                json!("pls ack"),
-                Duration::from_secs(1),
-                |payload, _| async move {
-                    println!("Yehaa the ack got acked");
-                    println!("With data: {:#?}", payload);
-                }
-                .boxed()
-            )
-            .await
-            .is_ok());
+        assert!(
+            socket
+                .emit_with_ack(
+                    "binary",
+                    json!("pls ack"),
+                    Duration::from_secs(1),
+                    |payload, _| async move {
+                        println!("Yehaa the ack got acked");
+                        println!("With data: {:#?}", payload);
+                    }
+                    .boxed()
+                )
+                .await
+                .is_ok()
+        );
 
         sleep(Duration::from_secs(2)).await;
 
@@ -1576,15 +1580,17 @@ mod test {
             .boxed()
         };
 
-        assert!(socket
-            .emit_with_ack(
-                "test",
-                Payload::from("123".to_owned()),
-                Duration::from_secs(10),
-                cb
-            )
-            .await
-            .is_ok());
+        assert!(
+            socket
+                .emit_with_ack(
+                    "test",
+                    Payload::from("123".to_owned()),
+                    Duration::from_secs(10),
+                    cb
+                )
+                .await
+                .is_ok()
+        );
 
         let packet: Option<Packet> = Some(socket_stream.next().await.unwrap()?);
 

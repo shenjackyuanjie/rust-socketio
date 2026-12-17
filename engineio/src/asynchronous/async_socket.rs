@@ -2,18 +2,18 @@ use std::{fmt::Debug, pin::Pin, sync::Arc};
 
 use async_stream::try_stream;
 use bytes::Bytes;
-use futures_util::{stream, Stream, StreamExt};
+use futures_util::{Stream, StreamExt, stream};
 use tokio::{
     runtime::Handle,
-    sync::{watch, Mutex},
-    time::{timeout, Duration, Instant},
+    sync::{Mutex, watch},
+    time::{Duration, Instant, timeout},
 };
 
 #[cfg(feature = "async-callbacks")]
 use super::callback::OptionalCallback;
 use crate::{
-    asynchronous::transport::AsyncTransportType, error::Result, packet::HandshakePacket, Error,
-    Packet, PacketId,
+    Error, Packet, PacketId, asynchronous::transport::AsyncTransportType, error::Result,
+    packet::HandshakePacket,
 };
 
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(1);

@@ -6,7 +6,7 @@ use crate::error::{Error, Result};
 use crate::header::HeaderMap;
 use crate::packet::{HandshakePacket, Packet, PacketId};
 use crate::transports::{PollingTransport, WebsocketSecureTransport, WebsocketTransport};
-use crate::{TlsConfig, ENGINE_IO_VERSION};
+use crate::{ENGINE_IO_VERSION, TlsConfig};
 use bytes::Bytes;
 use std::convert::TryInto;
 use std::{
@@ -472,17 +472,20 @@ mod test {
         let url = crate::test::engine_io_server()?;
         let sut = builder(url.clone()).build()?;
 
-        assert!(sut
-            .emit(Packet::new(PacketId::Close, Bytes::new()))
-            .is_err());
+        assert!(
+            sut.emit(Packet::new(PacketId::Close, Bytes::new()))
+                .is_err()
+        );
 
         sut.connect()?;
 
         assert!(sut.poll().is_ok());
 
-        assert!(builder(Url::parse("fake://fake.fake").unwrap())
-            .build_websocket()
-            .is_err());
+        assert!(
+            builder(Url::parse("fake://fake.fake").unwrap())
+                .build_websocket()
+                .is_err()
+        );
 
         Ok(())
     }
@@ -667,9 +670,11 @@ mod test {
         assert!(Url::parse(illegal_url).is_err());
 
         let invalid_protocol = "file:///tmp/foo";
-        assert!(builder(Url::parse(invalid_protocol).unwrap())
-            .build()
-            .is_err());
+        assert!(
+            builder(Url::parse(invalid_protocol).unwrap())
+                .build()
+                .is_err()
+        );
 
         let sut = builder(url.clone()).build()?;
         let _error = sut

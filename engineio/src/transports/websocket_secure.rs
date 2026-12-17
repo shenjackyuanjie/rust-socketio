@@ -1,11 +1,11 @@
 use crate::{
+    Error, TlsConfig,
     asynchronous::{
         async_transports::WebsocketSecureTransport as AsyncWebsocketSecureTransport,
         transport::AsyncTransport,
     },
     error::Result,
     transport::Transport,
-    Error, TlsConfig,
 };
 use bytes::Bytes;
 use http::HeaderMap;

@@ -1,6 +1,6 @@
+use crate::TlsConfig;
 use crate::error::{Error, Result};
 use crate::transport::Transport;
-use crate::TlsConfig;
 use bytes::Bytes;
 use reqwest::{
     blocking::{Client, ClientBuilder},
@@ -137,7 +137,13 @@ mod test {
         let transport =
             PollingTransport::new(Url::from_str(&url.to_string()[..]).unwrap(), None, None);
         url.query_pairs_mut().append_pair("transport", "polling");
-        assert_eq!(format!("PollingTransport {{ client: {:?}, base_url: RwLock {{ data: {:?}, poisoned: false, .. }} }}", transport.client, url), format!("{:?}", transport));
+        assert_eq!(
+            format!(
+                "PollingTransport {{ client: {:?}, base_url: RwLock {{ data: {:?}, poisoned: false, .. }} }}",
+                transport.client, url
+            ),
+            format!("{:?}", transport)
+        );
         let test: Box<dyn Transport> = Box::new(transport);
         assert_eq!(
             format!("Transport(base_url: Ok({:?}))", url),

@@ -1,6 +1,6 @@
 use super::callback::Callback;
-use crate::packet::{Packet, PacketId};
 use crate::Error;
+use crate::packet::{Packet, PacketId};
 pub(crate) use crate::{event::CloseReason, event::Event, payload::Payload};
 use serde_json::Value;
 
@@ -664,7 +664,7 @@ mod test {
     use std::thread::sleep;
 
     use super::*;
-    use crate::{client::TransportType, payload::Payload, ClientBuilder};
+    use crate::{ClientBuilder, client::TransportType, payload::Payload};
     use bytes::Bytes;
     use serde_json::json;
     use std::time::Duration;
@@ -747,17 +747,19 @@ mod test {
 
         assert!(socket.emit("binary", Bytes::from_static(&[46, 88])).is_ok());
 
-        assert!(socket
-            .emit_with_ack(
-                "binary",
-                json!("pls ack"),
-                Duration::from_secs(1),
-                |payload, _| {
-                    println!("Yehaa the ack got acked");
-                    println!("With data: {:#?}", payload);
-                }
-            )
-            .is_ok());
+        assert!(
+            socket
+                .emit_with_ack(
+                    "binary",
+                    json!("pls ack"),
+                    Duration::from_secs(1),
+                    |payload, _| {
+                        println!("Yehaa the ack got acked");
+                        println!("With data: {:#?}", payload);
+                    }
+                )
+                .is_ok()
+        );
 
         sleep(Duration::from_secs(2));
 
@@ -783,17 +785,19 @@ mod test {
 
         assert!(socket.emit("binary", Bytes::from_static(&[46, 88])).is_ok());
 
-        assert!(socket
-            .emit_with_ack(
-                "binary",
-                json!("pls ack"),
-                Duration::from_secs(1),
-                |payload, _| {
-                    println!("Yehaa the ack got acked");
-                    println!("With data: {:#?}", payload);
-                }
-            )
-            .is_ok());
+        assert!(
+            socket
+                .emit_with_ack(
+                    "binary",
+                    json!("pls ack"),
+                    Duration::from_secs(1),
+                    |payload, _| {
+                        println!("Yehaa the ack got acked");
+                        println!("With data: {:#?}", payload);
+                    }
+                )
+                .is_ok()
+        );
 
         test_socketio_socket(socket, "/admin".to_owned())
     }
@@ -1024,20 +1028,22 @@ mod test {
             )
         );
 
-        assert!(socket
-            .emit_with_ack(
-                "test",
-                Payload::from("123"),
-                Duration::from_secs(10),
-                |message: Payload, _| {
-                    println!("Yehaa! My ack got acked?");
-                    if let Payload::Text(values) = message {
-                        println!("Received ack");
-                        println!("Ack data: {values:#?}");
+        assert!(
+            socket
+                .emit_with_ack(
+                    "test",
+                    Payload::from("123"),
+                    Duration::from_secs(10),
+                    |message: Payload, _| {
+                        println!("Yehaa! My ack got acked?");
+                        if let Payload::Text(values) = message {
+                            println!("Received ack");
+                            println!("Ack data: {values:#?}");
+                        }
                     }
-                }
-            )
-            .is_ok());
+                )
+                .is_ok()
+        );
 
         Ok(())
     }

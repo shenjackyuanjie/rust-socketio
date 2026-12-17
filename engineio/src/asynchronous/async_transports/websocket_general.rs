@@ -1,11 +1,10 @@
 use std::{sync::Arc, task::Poll};
 
-use crate::{error::Result, Error, Packet, PacketId};
+use crate::{Error, Packet, PacketId, error::Result};
 use bytes::{BufMut, Bytes, BytesMut};
 use futures_util::{
-    ready,
+    FutureExt, SinkExt, Stream, StreamExt, ready,
     stream::{SplitSink, SplitStream},
-    FutureExt, SinkExt, Stream, StreamExt,
 };
 use tokio::{net::TcpStream, sync::Mutex};
 use tokio_tungstenite::tungstenite::{Message, Utf8Bytes};

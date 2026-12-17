@@ -31,7 +31,7 @@ fn tls_connector(buf: &[u8]) -> rust_socketio::TlsConfig {
     }
     #[cfg(feature = "_rustls-tls")]
     {
-        use rustls::pki_types::{pem::PemObject, CertificateDer};
+        use rustls::pki_types::{CertificateDer, pem::PemObject};
 
         let mut root_store = rustls::RootCertStore::empty();
         for cert in CertificateDer::pem_slice_iter(buf) {

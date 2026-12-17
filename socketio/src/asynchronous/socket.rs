@@ -1,22 +1,22 @@
 use super::generator::StreamGenerator;
-use crate::attachment::{incomplete_attachment, AttachmentCollector, ATTACHMENT_TIMEOUT};
+use crate::attachment::{ATTACHMENT_TIMEOUT, AttachmentCollector, incomplete_attachment};
 use crate::{
+    Error,
     error::Result,
     packet::{Packet, PacketId},
-    Error,
 };
 use async_stream::try_stream;
 use bytes::Bytes;
 use futures_util::{Stream, StreamExt};
 use rust_engineio::{
-    asynchronous::Client as EngineClient, Packet as EnginePacket, PacketId as EnginePacketId,
+    Packet as EnginePacket, PacketId as EnginePacketId, asynchronous::Client as EngineClient,
 };
 use std::{
     fmt::Debug,
     pin::Pin,
     sync::{
-        atomic::{AtomicBool, Ordering},
         Arc, Mutex, Weak,
+        atomic::{AtomicBool, Ordering},
     },
 };
 

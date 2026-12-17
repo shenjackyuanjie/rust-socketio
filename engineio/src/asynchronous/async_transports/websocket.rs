@@ -2,13 +2,13 @@ use std::fmt::Debug;
 use std::pin::Pin;
 use std::sync::Arc;
 
+use crate::Error;
 use crate::asynchronous::transport::AsyncTransport;
 use crate::error::Result;
-use crate::Error;
 use async_trait::async_trait;
 use bytes::Bytes;
-use futures_util::stream::StreamExt;
 use futures_util::Stream;
+use futures_util::stream::StreamExt;
 use http::HeaderMap;
 use tokio::sync::RwLock;
 use tokio_tungstenite::connect_async;

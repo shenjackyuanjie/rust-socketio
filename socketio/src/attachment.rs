@@ -1,9 +1,9 @@
-use base64::{engine::general_purpose::STANDARD, Engine as _};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use bytes::Bytes;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::time::Duration;
 
-use crate::{error::Result, packet::Packet, Error, Payload};
+use crate::{Error, Payload, error::Result, packet::Packet};
 use rust_engineio::packet::PacketId as EnginePacketId;
 
 pub(crate) const ATTACHMENT_TIMEOUT: Duration = rust_engineio::DEFAULT_CONNECT_TIMEOUT;

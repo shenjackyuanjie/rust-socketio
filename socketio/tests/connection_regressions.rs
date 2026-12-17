@@ -8,7 +8,7 @@ use tokio::{
     sync::mpsc,
     time::timeout,
 };
-use tokio_tungstenite::{accept_async, tungstenite::Message, WebSocketStream};
+use tokio_tungstenite::{WebSocketStream, accept_async, tungstenite::Message};
 
 const WAIT: Duration = Duration::from_secs(3);
 const ENGINE_OPEN: &str =
@@ -746,11 +746,13 @@ mod asynchronous {
         });
         closed.unwrap().unwrap();
         peer.abort();
-        assert!(timeout(WAIT, peer)
-            .await
-            .unwrap()
-            .unwrap_err()
-            .is_cancelled());
+        assert!(
+            timeout(WAIT, peer)
+                .await
+                .unwrap()
+                .unwrap_err()
+                .is_cancelled()
+        );
     }
 
     #[tokio::test]
@@ -765,20 +767,22 @@ mod asynchronous {
         // 当前线程运行时只有在可运行任务都已让出后才推进虚拟时间。
         // Pong 已占用写锁，此次超时前，业务发送任务会先轮询到写锁排队。
         tokio::time::pause();
-        assert!(timeout(
-            Duration::from_millis(1),
-            client.emit_with_ack(
-                "cancelled",
-                json!(null),
-                Duration::from_secs(60),
-                move |_, _| {
-                    let _keep_captured = &capture;
-                    async { panic!("已取消请求不应收到 ACK") }.boxed()
-                },
+        assert!(
+            timeout(
+                Duration::from_millis(1),
+                client.emit_with_ack(
+                    "cancelled",
+                    json!(null),
+                    Duration::from_secs(60),
+                    move |_, _| {
+                        let _keep_captured = &capture;
+                        async { panic!("已取消请求不应收到 ACK") }.boxed()
+                    },
+                )
             )
-        )
-        .await
-        .is_err());
+            .await
+            .is_err()
+        );
         tokio::time::resume();
 
         pong.send(()).unwrap();
@@ -867,7 +871,7 @@ mod asynchronous {
     #[tokio::test]
     async fn dropping_started_binary_send_preserves_attachments_and_order() {
         use std::{
-            future::{poll_fn, Future},
+            future::{Future, poll_fn},
             task::Poll,
         };
 
@@ -883,9 +887,11 @@ mod asynchronous {
         };
         drop(upload);
         let mut later = Box::pin(client.emit("afterUpload", json!(null)));
-        assert!(poll_fn(|cx| Poll::Ready(later.as_mut().poll(cx)))
-            .await
-            .is_pending());
+        assert!(
+            poll_fn(|cx| Poll::Ready(later.as_mut().poll(cx)))
+                .await
+                .is_pending()
+        );
         header.send(()).unwrap();
 
         gate_post(&mut requests, b"bAB7/").await.send(()).unwrap();
@@ -968,18 +974,22 @@ mod asynchronous {
                 timeout(WAIT, write).await.unwrap(),
                 Err(rust_socketio::Error::IllegalActionBeforeOpen())
             ));
-            assert!(timeout(WAIT, client.emit("afterStop", json!(null)))
-                .await
-                .unwrap()
-                .is_err());
+            assert!(
+                timeout(WAIT, client.emit("afterStop", json!(null)))
+                    .await
+                    .unwrap()
+                    .is_err()
+            );
             // 服务端没有完成 41 请求，关闭仍应在自己的期限内退出。
             assert_eq!(next_post(&mut requests).await, b"41");
             peer.abort();
-            assert!(timeout(WAIT, peer)
-                .await
-                .unwrap()
-                .unwrap_err()
-                .is_cancelled());
+            assert!(
+                timeout(WAIT, peer)
+                    .await
+                    .unwrap()
+                    .unwrap_err()
+                    .is_cancelled()
+            );
         }
     }
 
@@ -998,12 +1008,14 @@ mod asynchronous {
 
         let mut second = Box::pin(client.disconnect());
         use std::{
-            future::{poll_fn, Future},
+            future::{Future, poll_fn},
             task::Poll,
         };
-        assert!(poll_fn(|cx| Poll::Ready(second.as_mut().poll(cx)))
-            .await
-            .is_pending());
+        assert!(
+            poll_fn(|cx| Poll::Ready(second.as_mut().poll(cx)))
+                .await
+                .is_pending()
+        );
         release.send(()).unwrap();
         timeout(WAIT, second).await.unwrap().unwrap();
         timeout(WAIT, first).await.unwrap().unwrap();
@@ -1014,11 +1026,13 @@ mod asynchronous {
             Err(mpsc::error::TryRecvError::Empty)
         ));
         peer.abort();
-        assert!(timeout(WAIT, peer)
-            .await
-            .unwrap()
-            .unwrap_err()
-            .is_cancelled());
+        assert!(
+            timeout(WAIT, peer)
+                .await
+                .unwrap()
+                .unwrap_err()
+                .is_cancelled()
+        );
     }
 
     #[tokio::test]
@@ -1053,7 +1067,7 @@ mod asynchronous {
     #[tokio::test]
     async fn websocket_rejects_invalid_utf8_without_closing_engineio() {
         use rust_engineio::{
-            asynchronous::ClientBuilder as EngineBuilder, Error, Packet, PacketId,
+            Error, Packet, PacketId, asynchronous::ClientBuilder as EngineBuilder,
         };
 
         let (listener, address) = listener().await;
