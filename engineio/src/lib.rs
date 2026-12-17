@@ -60,7 +60,7 @@
 //! To make use of the async version, import the crate as follows:
 //! ```toml
 //! [dependencies]
-//! rust_engineio = { git = "https://github.com/shenjackyuanjie/rust-socketio.git", tag = "v0.8.1" }
+//! rust_engineio = { git = "https://github.com/shenjackyuanjie/rust-socketio.git", tag = "v0.9.0" }
 //! ```
 //!
 #![allow(clippy::rc_buffer)]

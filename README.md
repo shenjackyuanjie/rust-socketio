@@ -16,7 +16,7 @@ Add the tagged Git dependency for this fork to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-rust_socketio = { git = "https://github.com/shenjackyuanjie/rust-socketio.git", tag = "v0.8.1" }
+rust_socketio = { git = "https://github.com/shenjackyuanjie/rust-socketio.git", tag = "v0.9.0" }
 serde_json = "1"
 ```
 
@@ -96,7 +96,7 @@ handling).
 
 The client does not support connection state recovery, WebSocket `permessage-deflate`, or WebTransport.
 
-## Unreleased API and behavior
+## Connection, acknowledgements, and reconnects
 
 - In both clients, `connect_confirmed(timeout)` waits for the requested namespace after sending `CONNECT`.
   It returns `Error::NamespaceRejected` for `CONNECT_ERROR` and `Error::NamespaceTimeout` if the confirmation deadline expires.
@@ -130,7 +130,7 @@ in the `asynchronous` module. In order to enable the support, you need to enable
 feature flag:
 ```toml
 [dependencies]
-rust_socketio = { git = "https://github.com/shenjackyuanjie/rust-socketio.git", tag = "v0.8.1", features = ["async"] }
+rust_socketio = { git = "https://github.com/shenjackyuanjie/rust-socketio.git", tag = "v0.9.0", features = ["async"] }
 futures-util = "0.3"
 serde_json = "1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

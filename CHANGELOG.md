@@ -12,6 +12,7 @@ The format is based on [Keep a Changelog], and this project adheres to
 ## Overview
 
 * [unreleased](#unreleased)
+* [`0.9.0`](#090) - _2026.12.18_
 * [`0.8.1`](#081) - _2026.12.14_
 * [`0.8.0`](#080) - _2026.12.14_
 * [`0.7.0`](#070) - _2026.12.14_
@@ -38,6 +39,10 @@ The format is based on [Keep a Changelog], and this project adheres to
 * [`0.1.0`](#010) – _2021.01.05_
 
 ## Unreleased
+
+## <a name="090">[0.9.0] - _Namespace confirmation and bidirectional acknowledgements_ </a>
+
+_2026.12.18_
 
 ### Added
 
@@ -89,7 +94,9 @@ The format is based on [Keep a Changelog], and this project adheres to
 - CI 测试服务统一使用 Node.js 26.15.0、Socket.IO 4.8.4 和 Engine.IO 6.6.13。
   七个服务共用 `ci/` 下唯一的 npm 项目，由提交的锁文件复现依赖，不再保留旧版服务矩阵。
   Docker 仍使用基础镜像随附的 npm / npx 11.21.3；本地也验证了 npm / npx 12.2.3。
-- 测试、基准和示例改用 rustls 自带的 PEM 证书解析，移除已停止维护的 `rustls-pemfile` 依赖。
+- 更新 `Cargo.lock` 中兼容的 Rust 传递依赖。测试、基准和示例改用 rustls 自带的 PEM 证书解析，
+  移除已停止维护的 `rustls-pemfile` 依赖。
+- 更新 Git 标签安装示例、公开 API 文档和本地测试指南，区分此 fork 的发布与上游 crates.io 版本。
 
 ### Known limitations
 
