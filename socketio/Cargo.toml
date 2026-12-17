@@ -34,7 +34,6 @@ rustls = { version = "0.23.49", default-features = false, optional = true }
 futures-util = { version = "0.3.34", default-features = false, features = ["sink"] }
 tokio-tungstenite = "0.30.0"
 serial_test = "4.0.1"
-rustls-pemfile = "2.2.0"
 rust_engineio = { version = "0.8.1", path = "../engineio", default-features = false, features = ["_test"] }
 
 [dev-dependencies.tokio]

@@ -87,6 +87,7 @@ The format is based on [Keep a Changelog], and this project adheres to
 - CI 测试服务统一使用 Node.js 26.15.0、Socket.IO 4.8.4 和 Engine.IO 6.6.13。
   七个服务共用 `ci/` 下唯一的 npm 项目，由提交的锁文件复现依赖，不再保留旧版服务矩阵。
   Docker 仍使用基础镜像随附的 npm / npx 11.21.3；本地也验证了 npm / npx 12.2.3。
+- 测试、基准和示例改用 rustls 自带的 PEM 证书解析，移除已停止维护的 `rustls-pemfile` 依赖。
 
 ### Known limitations
 

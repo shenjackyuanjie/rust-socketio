@@ -39,8 +39,10 @@ pub mod util {
 
     #[cfg(feature = "_rustls-tls")]
     pub fn tls_connector() -> Result<rustls::ClientConfig, Error> {
+        use rustls::pki_types::{pem::PemObject, CertificateDer};
+
         let mut root_store = rustls::RootCertStore::empty();
-        for cert in rustls_pemfile::certs(&mut cert_bytes()?.as_slice()) {
+        for cert in CertificateDer::pem_slice_iter(&cert_bytes()?) {
             root_store
                 .add(cert.expect("Invalid PEM cert"))
                 .expect("Failed to add cert to store");

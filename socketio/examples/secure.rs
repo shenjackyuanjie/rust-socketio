@@ -31,8 +31,10 @@ fn tls_connector(buf: &[u8]) -> rust_socketio::TlsConfig {
     }
     #[cfg(feature = "_rustls-tls")]
     {
+        use rustls::pki_types::{pem::PemObject, CertificateDer};
+
         let mut root_store = rustls::RootCertStore::empty();
-        for cert in rustls_pemfile::certs(&mut &buf[..]) {
+        for cert in CertificateDer::pem_slice_iter(buf) {
             root_store
                 .add(cert.expect("Invalid PEM cert"))
                 .expect("Failed to add cert to store");

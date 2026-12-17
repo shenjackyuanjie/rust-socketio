@@ -29,12 +29,10 @@ async-stream = "0.3.6"
 thiserror = "2.0.21"
 native-tls = { version = "0.2.18", optional = true }
 rustls = { version = "0.23.49", default-features = false, optional = true }
-rustls-pemfile = { version = "2.2.0", optional = true }
 url = "2.5.9"
 
 [dev-dependencies]
 criterion = { version = "0.8.2", features = ["async_tokio"] }
-rustls-pemfile = "2.2.0"
 
 [dev-dependencies.tokio]
 version = "1.54.2"
@@ -67,7 +65,7 @@ _rustls-tls = ["dep:rustls", "reqwest/rustls"]
 # Do not use this feature directly
 _fallback-tls = ["native-tls"]
 # this is an internal feature to expose test configs to the socketio crate
-_test = ["dep:rustls-pemfile"]
+_test = []
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(tarpaulin)'] }
