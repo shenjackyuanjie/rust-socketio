@@ -63,6 +63,19 @@ The format is based on [Keep a Changelog], and this project adheres to
   缺附件或组包中断时结束该连接。Engine.IO 保留 WebSocket 原生二进制帧的 `MessageBinary` 类型。
 - Engine.IO WebSocket 文本写入在本地拒绝无效 UTF-8 时会返回错误，但保留连接。
 
+### Added
+
+- 同步与异步 `ClientBuilder::on_with_ack` 支持响应服务端请求：回调按需收到一次性的 `AckResponder`，
+  可发送 JSON 参数或单个二进制参数；句柄只对原连接有效，`on` 和 `emit` 用法不变。
+
+### Changed
+
+- 每条入站 Socket.IO 二进制报文最多接收 10 个附件，与 Socket.IO 4.8.4 默认解析器一致。
+- 同步客户端由关闭原因选用相应的重连开关，`reconnect(false)` 只禁用传输错误重连。
+- 异步发送在调用方放弃结果时清理尚未交付的 ACK；已提交的二进制组仍完整发送。
+- 尚不支持 Socket.IO 连接状态恢复（`pid` / offset）、WebSocket `permessage-deflate` 与 WebTransport；这些是服务端的可选功能。
+- CI 测试服务升级至 Socket.IO 4.8.4 / Engine.IO 6.6.13，Node.js 26 下通过提交的 npm 锁文件复现。
+
 ## <a name="081">[0.8.1] - _Protocol framing, reconnect state machine and ACK lifetime_ </a>
 
 _2026.12.14_

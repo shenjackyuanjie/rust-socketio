@@ -192,7 +192,7 @@ pub use error::Error;
 
 pub use {event::CloseReason, event::Event, payload::Payload};
 
-pub use client::{Client, ClientBuilder, RawClient, TransportType};
+pub use client::{AckResponder, Client, ClientBuilder, RawClient, TransportType};
 
 /// The TLS configuration type accepted by both client builders.
 ///

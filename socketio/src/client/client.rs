@@ -169,19 +169,15 @@ impl Client {
     /// 让调用方结束而不是拿旧 client 继续空转。
     fn reconnect(&mut self) -> Result<()> {
         let mut reconnect_attempts: u32 = 0;
-        let (reconnect, max_reconnect_attempts, delay_min, delay_max) = {
+        // The caller already selected the switch for this close reason.
+        let (max_reconnect_attempts, delay_min, delay_max) = {
             let builder = self.builder.lock()?;
             (
-                builder.reconnect,
                 builder.max_reconnect_attempts,
                 builder.reconnect_delay_min,
                 builder.reconnect_delay_max,
             )
         };
-
-        if !reconnect {
-            return Err(Error::ReconnectFailed());
-        }
 
         // 每次故障都从此刻重新给退避预算：复用进程级 backoff 的话，跑满其总时长上限后
         // 第一次掉线就会立刻放弃，一次都不重试。

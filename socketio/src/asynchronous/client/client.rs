@@ -1,7 +1,7 @@
 use std::{
     ops::DerefMut,
     pin::Pin,
-    sync::{atomic::AtomicI32, Arc, OnceLock},
+    sync::{atomic::AtomicI32, Arc, OnceLock, Weak},
 };
 
 use backoff::{backoff::Backoff, ExponentialBackoffBuilder};
@@ -90,8 +90,8 @@ impl ReconnectSettings {
 #[derive(Clone)]
 pub struct Client {
     /// The inner socket client to delegate the methods to.
-    socket: Arc<RwLock<Option<InnerSocket>>>,
-    outstanding_acks: Arc<RwLock<Vec<Ack>>>,
+    socket: Arc<SocketSlot>,
+    outstanding_acks: AckTable,
     next_ack_id: Arc<AtomicI32>,
     // namespace, for multiplexing messages
     nsp: String,
@@ -102,6 +102,38 @@ pub struct Client {
     stop: Arc<watch::Sender<bool>>,
     runtime: Handle,
     completion: Arc<OnceLock<watch::Receiver<bool>>>,
+}
+
+type SocketSlot = RwLock<Option<InnerSocket>>;
+type SocketLease = OwnedRwLockReadGuard<Option<InnerSocket>, InnerSocket>;
+type AckTable = Arc<RwLock<Vec<Ack>>>;
+
+/// A one-shot acknowledgement for an event sent by the server.
+/// It may be moved to another task, but it cannot outlive its connection or be reused.
+pub struct AckResponder {
+    socket: Weak<SocketSlot>,
+    generation: Weak<()>,
+    stop: Arc<watch::Sender<bool>>,
+    runtime: Handle,
+    namespace: String,
+    id: i32,
+}
+
+impl AckResponder {
+    /// Sends the response and consumes the handle. Dropping it declines the request.
+    /// JSON arguments and a single binary argument follow the usual [`Payload`] conventions.
+    pub async fn send<D: Into<Payload>>(self, data: D) -> Result<()> {
+        let slot = self
+            .socket
+            .upgrade()
+            .ok_or(Error::IllegalActionBeforeOpen())?;
+        let lease = Client::lease(slot)?;
+        if !self.generation.ptr_eq(&lease.generation()) {
+            return Err(Error::IllegalActionBeforeOpen());
+        }
+        let packet = Packet::ack_response(data.into(), self.namespace, self.id);
+        Client::send_owned(&self.runtime, lease, self.stop, packet, None).await
+    }
 }
 
 impl Client {
@@ -522,26 +554,37 @@ impl Client {
     }
 
     async fn send_request(&self, packet: Packet, ack: Option<Ack>) -> Result<()> {
-        if self.is_stopping() {
-            return Err(Error::IllegalActionBeforeOpen());
-        }
+        let lease = Self::lease(self.socket.clone())?;
+        let pending = ack.map(|ack| (self.outstanding_acks.clone(), ack));
+        Self::send_owned(&self.runtime, lease, self.stop.clone(), packet, pending).await
+    }
 
-        // 只借用当前连接代，不等换代。把租约移给内部任务，调用者即使停 poll，
-        // 也不能阻止停止信号取消发送、清理 ACK 和收回这一代连接。
-        let lease = self
-            .socket
-            .clone()
+    fn lease(socket: Arc<SocketSlot>) -> Result<SocketLease> {
+        let lease = socket
             .try_read_owned()
             .map_err(|_| Error::IllegalActionBeforeOpen())?;
-        let lease = OwnedRwLockReadGuard::try_map(lease, Option::as_ref)
-            .map_err(|_| Error::IllegalActionBeforeOpen())?;
-        let stop = self.stop.clone();
-        let acks = self.outstanding_acks.clone();
+        OwnedRwLockReadGuard::try_map(lease, Option::as_ref)
+            .map_err(|_| Error::IllegalActionBeforeOpen())
+    }
+
+    async fn send_owned(
+        runtime: &Handle,
+        lease: SocketLease,
+        stop: Arc<watch::Sender<bool>>,
+        packet: Packet,
+        pending: Option<(AckTable, Ack)>,
+    ) -> Result<()> {
+        if *stop.borrow() {
+            return Err(Error::IllegalActionBeforeOpen());
+        }
         let (reply, result) = oneshot::channel();
-        // 内部发送使用连接的运行时。调用者所属运行时退出，不应中途截断
-        // 仍在另一个运行时驱动的连接上的包。
-        self.runtime.spawn(async move {
-            let id = ack.as_ref().map(|ack| ack.id);
+        // 生命周期租约归连接运行时，不依赖调用方继续轮询。
+        runtime.spawn(async move {
+            let (registry, mut entry) = match pending {
+                Some((registry, entry)) => (Some(registry), Some(entry)),
+                None => (None, None),
+            };
+            let id = entry.as_ref().map(|ack| ack.id);
             let sent = tokio::select! {
                 biased;
                 _ = Self::wait_for_stop(&stop) => Err(Error::IllegalActionBeforeOpen()),
@@ -549,34 +592,47 @@ impl Client {
                     if reply.is_closed() {
                         return Err(Error::IllegalActionBeforeOpen());
                     }
-                    if let Some(ack) = ack {
+                    if let (Some(acks), Some(ack)) = (&registry, entry.take()) {
                         let mut acks = acks.write().await;
                         crate::ack::prune_expired(&mut *acks);
                         acks.push(ack);
                     }
-                    // 排队期间调用者可能取消，拿到发送锁后再查一次。已经开始
-                    // 发送的头和附件仍成组写完；只有整条连接停止才能取消在途写入。
+                    // 首帧提交前检查取消，已经提交的发送仍需完整写完附件。
                     lease.send_if(packet, || !reply.is_closed() && !*stop.borrow()).await
                 } => sent,
             };
-            if let Some(id) = id.filter(|_| sent.is_err()) {
-                acks.write().await.retain(|ack| ack.id != id);
+            let cleanup = async move {
+                if let (Some(acks), Some(id)) = (registry, id) {
+                    acks.write().await.retain(|ack| ack.id != id);
+                }
+            };
+            if sent.is_err() {
+                cleanup.await;
+                let _ = reply.send(sent);
+            } else if reply.send(sent).is_err() {
+                cleanup.await;
             }
-            let _ = reply.send(sent);
             drop(lease);
         });
         result.await.unwrap_or(Err(Error::StoppedEngineIoSocket))
     }
 
     async fn callback<P: Into<Payload>>(&self, event: &Event, payload: P) -> Result<()> {
+        self.event_callback(event, payload.into(), None).await
+    }
+
+    async fn event_callback(
+        &self,
+        event: &Event,
+        payload: Payload,
+        ack: Option<AckResponder>,
+    ) -> Result<()> {
         let mut builder = self.builder.write().await;
         if self.is_stopping() {
             return Ok(());
         }
-        let payload = payload.into();
-
         if let Some(callback) = builder.on.get_mut(event) {
-            callback(payload.clone(), self.clone()).await;
+            callback(payload.clone(), self.clone(), ack).await;
         }
 
         // A named callback may have stopped the driver.
@@ -618,16 +674,29 @@ impl Client {
 
     /// Handles a binary event.
     #[inline]
-    async fn handle_binary_event(&self, packet: &Packet) -> Result<()> {
+    async fn handle_binary_event(&self, packet: &Packet, socket: &InnerSocket) -> Result<()> {
         let (event, payload) = packet.binary_event()?;
-        self.callback(&event, payload).await
+        self.event_callback(&event, payload, self.responder(socket, packet.id))
+            .await
+    }
+
+    fn responder(&self, socket: &InnerSocket, id: Option<i32>) -> Option<AckResponder> {
+        Some(AckResponder {
+            id: id?,
+            socket: Arc::downgrade(&self.socket),
+            generation: socket.generation(),
+            stop: self.stop.clone(),
+            runtime: self.runtime.clone(),
+            namespace: self.nsp.clone(),
+        })
     }
 
     /// A method that parses a packet and eventually calls the corresponding
     /// callback with the supplied data.
-    async fn handle_event(&self, packet: &Packet) -> Result<()> {
+    async fn handle_event(&self, packet: &Packet, socket: &InnerSocket) -> Result<()> {
         if let Some((event, payload)) = crate::event::parse_event(packet.data.as_deref())? {
-            self.callback(&event, payload).await?;
+            self.event_callback(&event, payload, self.responder(socket, packet.id))
+                .await?;
         }
 
         Ok(())
@@ -637,7 +706,7 @@ impl Client {
     /// This method is later registered as the callback for the `on_data` event of the
     /// engineio client.
     #[inline]
-    async fn handle_socketio_packet(&self, packet: &Packet) -> Result<()> {
+    async fn handle_socketio_packet(&self, packet: &Packet, socket: &InnerSocket) -> Result<()> {
         if packet.nsp == self.nsp {
             match packet.packet_type {
                 PacketId::Ack | PacketId::BinaryAck => {
@@ -647,7 +716,7 @@ impl Client {
                     }
                 }
                 PacketId::BinaryEvent => {
-                    if let Err(err) = self.handle_binary_event(packet).await {
+                    if let Err(err) = self.handle_binary_event(packet, socket).await {
                         self.callback(&Event::Error, err.to_string()).await?;
                     }
                 }
@@ -677,7 +746,7 @@ impl Client {
                     }
                 }
                 PacketId::Event => {
-                    if let Err(err) = self.handle_event(packet).await {
+                    if let Err(err) = self.handle_event(packet, socket).await {
                         self.callback(&Event::Error, err.to_string()).await?;
                     }
                 }
@@ -707,7 +776,7 @@ impl Client {
                         Ok(_) => Some((Err(err), socket)),
                     }
                 }
-                Some(Ok(packet)) => match self.handle_socketio_packet(&packet).await {
+                Some(Ok(packet)) => match self.handle_socketio_packet(&packet, &socket).await {
                     Err(callback_err) => Some((Err(callback_err), socket)),
                     Ok(_) => Some((Ok(packet), socket)),
                 },
@@ -763,6 +832,76 @@ mod test {
             time_started: tokio::time::Instant::now() - elapsed,
             callback: Callback::<DynAsyncCallback>::new(|_, _| async {}.boxed()),
         }
+    }
+
+    #[tokio::test]
+    async fn modern_js_websocket_upgrade_auth_ack_and_attachment_limit() -> Result<()> {
+        let wait = Duration::from_secs(4);
+        let url = crate::test::socket_io_server();
+        let rejected = ClientBuilder::new(url.clone())
+            .namespace("/compat")
+            .transport_type(TransportType::Websocket)
+            .connect_confirmed(wait)
+            .await;
+        assert!(
+            matches!(rejected, Err(crate::Error::NamespaceRejected(reason)) if reason.contains("compat denied"))
+        );
+
+        let (report, mut reports) = mpsc::unbounded_channel();
+        let server_ack = report.clone();
+        let attachments = report.clone();
+        let error = report.clone();
+        let client = ClientBuilder::new(url)
+            .namespace("/compat")
+            .auth(json!({"mode":"compat"}))
+            .transport_type(TransportType::WebsocketUpgrade)
+            .reconnect(false)
+            .on_with_ack("serverRequest", |args, _, responder| {
+                async move {
+                    assert!(matches!(args, Payload::Text(args) if args.len() == 3));
+                    responder
+                        .unwrap()
+                        .send(vec![json!("yes"), json!({"value":3})])
+                        .await
+                        .unwrap();
+                }
+                .boxed()
+            })
+            .on("serverAckResult", move |result, _| {
+                server_ack.send(result).unwrap();
+                async {}.boxed()
+            })
+            .on("attachments", move |args, _| {
+                attachments.send(args).unwrap();
+                async {}.boxed()
+            })
+            .on(Event::Error, move |message, _| {
+                error.send(message).unwrap();
+                async {}.boxed()
+            })
+            .connect_confirmed(wait)
+            .await?;
+        client.emit_with_ack("exercise", json!("immediate"), wait, move |args, _| {
+            assert!(matches!(args, Payload::Text(args) if args.len() == 3 && args[0] == json!("immediate")));
+            report.send(Payload::from("mixedAck")).unwrap();
+            async {}.boxed()
+        }).await?;
+        for expected in ["mixedAck", "json"] {
+            assert_eq!(
+                timeout(wait, reports.recv()).await.unwrap().unwrap(),
+                Payload::from(expected)
+            );
+        }
+        client.emit("requestAttachments", json!(10)).await?;
+        let ten = timeout(wait, reports.recv()).await.unwrap().unwrap();
+        assert!(matches!(ten, Payload::Text(values) if values.len() == 10));
+        client.emit("requestAttachments", json!(11)).await?;
+        let too_many = timeout(wait, reports.recv()).await.unwrap().unwrap();
+        assert!(
+            matches!(too_many, Payload::Text(values) if values[0].as_str().unwrap().contains("11 binary attachments"))
+        );
+        client.disconnect().await?;
+        Ok(())
     }
 
     #[tokio::test]

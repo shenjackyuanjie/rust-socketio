@@ -6,11 +6,14 @@ use std::{
 
 use crate::{Event, Payload};
 
-use super::client::{Client, ReconnectSettings};
+use super::client::{AckResponder, Client, ReconnectSettings};
 
 /// Internal type, provides a way to store futures and return them in a boxed manner.
 pub(crate) type DynAsyncCallback =
     Box<dyn FnMut(Payload, Client) -> BoxFuture<'static, ()> + 'static + Send + Sync>;
+
+pub(crate) type DynAsyncEventCallback =
+    Box<dyn FnMut(Payload, Client, Option<AckResponder>) -> BoxFuture<'static, ()> + Send + Sync>;
 
 pub(crate) type DynAsyncAnyCallback =
     Box<dyn FnMut(Event, Payload, Client) -> BoxFuture<'static, ()> + 'static + Send + Sync>;
@@ -28,17 +31,23 @@ impl<T> Debug for Callback<T> {
     }
 }
 
-impl Deref for Callback<DynAsyncCallback> {
-    type Target = dyn FnMut(Payload, Client) -> BoxFuture<'static, ()> + 'static + Sync + Send;
+impl<F: ?Sized> Deref for Callback<Box<F>> {
+    type Target = F;
 
     fn deref(&self) -> &Self::Target {
         self.inner.as_ref()
     }
 }
 
-impl DerefMut for Callback<DynAsyncCallback> {
+impl<F: ?Sized> DerefMut for Callback<Box<F>> {
     fn deref_mut(&mut self) -> &mut Self::Target {
         self.inner.as_mut()
+    }
+}
+
+impl<T> Callback<T> {
+    pub(crate) fn boxed(inner: T) -> Self {
+        Self { inner }
     }
 }
 
@@ -53,21 +62,6 @@ impl Callback<DynAsyncCallback> {
     }
 }
 
-impl Deref for Callback<DynAsyncAnyCallback> {
-    type Target =
-        dyn FnMut(Event, Payload, Client) -> BoxFuture<'static, ()> + 'static + Sync + Send;
-
-    fn deref(&self) -> &Self::Target {
-        self.inner.as_ref()
-    }
-}
-
-impl DerefMut for Callback<DynAsyncAnyCallback> {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        self.inner.as_mut()
-    }
-}
-
 impl Callback<DynAsyncAnyCallback> {
     pub(crate) fn new<T>(callback: T) -> Self
     where
@@ -76,20 +70,6 @@ impl Callback<DynAsyncAnyCallback> {
         Callback {
             inner: Box::new(callback),
         }
-    }
-}
-
-impl Deref for Callback<DynAsyncReconnectSettingsCallback> {
-    type Target = dyn FnMut() -> BoxFuture<'static, ReconnectSettings> + 'static + Sync + Send;
-
-    fn deref(&self) -> &Self::Target {
-        self.inner.as_ref()
-    }
-}
-
-impl DerefMut for Callback<DynAsyncReconnectSettingsCallback> {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        self.inner.as_mut()
     }
 }
 

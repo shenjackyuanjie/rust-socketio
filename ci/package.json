@@ -4,8 +4,11 @@
   "description": "A test environment for a socketio client",
   "author": "Bastian Kersting",
   "license": "MIT",
+  "engines": {
+    "node": "26.x"
+  },
   "dependencies": {
-    "engine.io": "6.4.2",
-    "socket.io": "4.0.0"
+    "engine.io": "6.6.13",
+    "socket.io": "4.8.4"
   }
 }

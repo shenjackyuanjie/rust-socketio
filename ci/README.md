@@ -27,7 +27,7 @@ trusted".
 
 ## Running server processes manually via nodejs
 
-If you'd like to run the full test suite locally, you need to run the five server instances as well (see files in `ci/`
+If you'd like to run the full test suite locally, you need to run the seven server instances as well (see files in `ci/`
 folder). You could do this manually by running them all with node:
 
 ```
@@ -46,12 +46,14 @@ If you'd like to see debug log as well, export this environment variable beforeh
 export DEBUG=*
 ```
 
-You will need to have the two node packages `socket.io` and `engine.io` installed, if this is not the case, fetch them
-via:
+Install the pinned test dependencies from the `ci/` directory before starting the services:
 
 ```
-npm install socket.io engine.io
+npm ci
 ```
+
+The fixtures use Node.js 26, Socket.IO 4.8.4 and Engine.IO 6.6.13. The Docker build uses the same
+committed `package-lock.json` as local runs.
 
 ## Running server processes in a Docker container
 
@@ -68,8 +70,7 @@ Then you can run the container and forward all the needed ports with the followi
 docker run -d --name test_suite -p 4200:4200 -p 4201:4201 -p 4202:4202 -p 4203:4203 -p 4204:4204 -p 4205:4205 -p 4206:4206 test_suite:latest
 ```
 
-The docker container runs a shell script that starts the two servers in the background and checks if the processes are
-still alive.
+The Docker container runs a shell script that starts the seven servers in the background and checks the main services.
 
 ## Using the Visual Studio Code devcontainer
 

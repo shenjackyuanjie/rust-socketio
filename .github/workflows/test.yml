@@ -42,11 +42,11 @@ jobs:
             target/
           key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
 
-      - name: Run unit tests
-        run: cargo test --verbose --all-features --lib --examples
+      - name: Run workspace tests (rustls)
+        run: cargo test --workspace --verbose --all-features
 
-      - name: Run doc tests
-        run: cargo test --verbose --all-features --doc
+      - name: Run workspace tests (native-tls)
+        run: cargo test --workspace --verbose --features rust_socketio/async
 
-      - name: Run integration tests
-        run: cargo test --verbose --features async --benches --tests
+      - name: Smoke-test benchmarks (native-tls)
+        run: cargo test --workspace --verbose --features rust_socketio/async --benches

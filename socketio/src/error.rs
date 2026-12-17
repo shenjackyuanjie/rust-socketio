@@ -46,6 +46,8 @@ pub enum Error {
     InvalidAttachmentPacketType(u8),
     #[error("Timed out waiting for Socket.IO binary attachments")]
     AttachmentTimeout,
+    #[error("Socket.IO packet declares {count} binary attachments (limit: {limit})")]
+    TooManyAttachments { count: u8, limit: u8 },
     #[error("Underlying Engine.IO connection has closed")]
     StoppedEngineIoSocket,
     #[error("Socket.IO namespace rejected the connection: {0}")]

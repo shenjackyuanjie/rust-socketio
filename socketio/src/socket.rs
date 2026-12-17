@@ -60,6 +60,10 @@ impl Socket {
 
     /// Sends a `socket.io` packet to the server using the `engine.io` client.
     pub fn send(&self, packet: Packet) -> Result<()> {
+        self.send_if(packet, || true)
+    }
+
+    pub(crate) fn send_if(&self, packet: Packet, should_send: impl FnOnce() -> bool) -> Result<()> {
         if !self.is_engineio_connected()? || !self.connected.load(Ordering::Acquire) {
             return Err(Error::IllegalActionBeforeOpen());
         }
@@ -68,7 +72,10 @@ impl Socket {
         let _sending = self.send_lock.lock()?;
 
         // 拿到发送锁后再查一次状态：排在前面的发送可能已经把连接标记为关闭。
-        if !self.is_engineio_connected()? || !self.connected.load(Ordering::Acquire) {
+        if !self.is_engineio_connected()?
+            || !self.connected.load(Ordering::Acquire)
+            || !should_send()
+        {
             return Err(Error::IllegalActionBeforeOpen());
         }
 
@@ -193,7 +200,7 @@ impl Socket {
 
         // Only handle attachments if there are any
         if socket_packet.attachment_count > 0 {
-            let mut collector = AttachmentCollector::new(socket_packet.attachment_count);
+            let mut collector = AttachmentCollector::new(socket_packet.attachment_count)?;
             let attachment_deadline = Instant::now() + ATTACHMENT_TIMEOUT;
             let deadline = deadline.unwrap_or(attachment_deadline);
             let read_deadline = deadline.min(attachment_deadline);

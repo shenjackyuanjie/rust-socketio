@@ -4,12 +4,12 @@ use crate::Error;
 pub(crate) use crate::{event::CloseReason, event::Event, payload::Payload};
 use serde_json::Value;
 
-use crate::client::callback::{SocketAnyCallback, SocketCallback};
+use crate::client::callback::{SocketAnyCallback, SocketCallback, SocketEventCallback};
 use crate::error::Result;
 use std::collections::HashMap;
 use std::ops::DerefMut;
-use std::sync::atomic::AtomicI32;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 use std::time::Instant;
 
@@ -43,8 +43,8 @@ impl crate::ack::AckEntry for Ack {
 #[derive(Clone)]
 pub struct RawClient {
     /// The inner socket client to delegate the methods to.
-    socket: InnerSocket,
-    on: Arc<Mutex<HashMap<Event, Callback<SocketCallback>>>>,
+    socket: Arc<InnerSocket>,
+    on: Arc<Mutex<HashMap<Event, Callback<SocketEventCallback>>>>,
     on_any: Arc<Mutex<Option<Callback<SocketAnyCallback>>>>,
     outstanding_acks: Arc<Mutex<Vec<Ack>>>,
     next_ack_id: Arc<AtomicI32>,
@@ -62,19 +62,41 @@ pub struct RawClient {
     auth: Option<Value>,
 }
 
+/// A one-shot acknowledgement for an event sent by the server.
+/// Dropping it declines the request. It can only respond on the original connection.
+pub struct AckResponder {
+    socket: Weak<InnerSocket>,
+    stopped: Arc<AtomicBool>,
+    namespace: String,
+    id: i32,
+}
+
+impl AckResponder {
+    /// Sends the response and consumes the handle. JSON arguments and a single
+    /// binary argument use the same [`Payload`] conventions as `emit`.
+    pub fn send<D: Into<Payload>>(self, data: D) -> Result<()> {
+        let socket = self
+            .socket
+            .upgrade()
+            .ok_or(Error::IllegalActionBeforeOpen())?;
+        let packet = Packet::ack_response(data.into(), self.namespace, self.id);
+        socket.send_if(packet, || !self.stopped.load(Ordering::Acquire))
+    }
+}
+
 impl RawClient {
     /// 创建连接；`stop_requested` 与调用方共用，使重连后仍能看到用户的断开意图。
     pub(crate) fn with_stop_flag<T: Into<String>>(
         socket: InnerSocket,
         namespace: T,
-        on: Arc<Mutex<HashMap<Event, Callback<SocketCallback>>>>,
+        on: Arc<Mutex<HashMap<Event, Callback<SocketEventCallback>>>>,
         on_any: Arc<Mutex<Option<Callback<SocketAnyCallback>>>>,
         auth: Option<Value>,
         stop_requested: Arc<std::sync::atomic::AtomicBool>,
         in_callback: Arc<Mutex<std::collections::HashSet<std::thread::ThreadId>>>,
     ) -> Result<Self> {
         Ok(RawClient {
-            socket,
+            socket: Arc::new(socket),
             nsp: namespace.into(),
             on,
             on_any,
@@ -393,6 +415,15 @@ impl RawClient {
     }
 
     fn callback<P: Into<Payload>>(&self, event: &Event, payload: P) -> Result<()> {
+        self.event_callback(event, payload.into(), None)
+    }
+
+    fn event_callback(
+        &self,
+        event: &Event,
+        payload: Payload,
+        ack: Option<AckResponder>,
+    ) -> Result<()> {
         // 记录"本线程正在执行这张表的回调"，让 `notify_close` 知道不能重入。
         struct InCallback<'a> {
             threads: &'a Mutex<std::collections::HashSet<std::thread::ThreadId>>,
@@ -423,10 +454,8 @@ impl RawClient {
         let lock = on.deref_mut();
         let on_any_lock = on_any.deref_mut();
 
-        let payload = payload.into();
-
         if let Some(callback) = lock.get_mut(event) {
-            callback(payload.clone(), self.clone());
+            callback(payload.clone(), self.clone(), ack);
         }
         match event {
             Event::Message | Event::Custom(_) => {
@@ -469,14 +498,23 @@ impl RawClient {
     #[inline]
     fn handle_binary_event(&self, packet: &Packet) -> Result<()> {
         let (event, payload) = packet.binary_event()?;
-        self.callback(&event, payload)
+        self.event_callback(&event, payload, self.responder(packet.id))
+    }
+
+    fn responder(&self, id: Option<i32>) -> Option<AckResponder> {
+        Some(AckResponder {
+            socket: Arc::downgrade(&self.socket),
+            stopped: self.stop_requested.clone(),
+            namespace: self.nsp.clone(),
+            id: id?,
+        })
     }
 
     /// A method that parses a packet and eventually calls the corresponding
     /// callback with the supplied data.
     fn handle_event(&self, packet: &Packet) -> Result<()> {
         if let Some((event, payload)) = crate::event::parse_event(packet.data.as_deref())? {
-            self.callback(&event, payload)?;
+            self.event_callback(&event, payload, self.responder(packet.id))?;
         }
 
         Ok(())
@@ -661,7 +699,7 @@ mod test {
             .opening_header("accept-encoding", "application/json")
             .on("test", |str, _| println!("Received: {:#?}", str))
             .on("message", |payload, _| println!("{:#?}", payload))
-            .connect_raw()?;
+            .connect_raw_confirmed(Duration::from_secs(3))?;
 
         assert!(socket.emit("message", json!("Hello World")).is_ok());
 
@@ -923,6 +961,59 @@ mod test {
             )
             .is_ok());
 
+        Ok(())
+    }
+
+    #[test]
+    fn modern_js_polling_ack_and_server_disconnect_reconnect() -> Result<()> {
+        let wait = Duration::from_secs(4);
+        let (connected, connections) = mpsc::channel();
+        let (server_ack, server_acks) = mpsc::channel();
+        let (echo, echoes) = mpsc::channel();
+        let client = ClientBuilder::new(crate::test::socket_io_server())
+            .namespace("/compat")
+            .auth(json!({"mode":"compat"}))
+            .transport_type(TransportType::Polling)
+            .reconnect(false)
+            .reconnect_on_disconnect(true)
+            .max_reconnect_attempts(1)
+            .reconnect_delay(10, 20)
+            .on(Event::Connect, move |_, _| connected.send(()).unwrap())
+            .on_with_ack("serverRequest", |args, _, responder| {
+                assert_eq!(
+                    args,
+                    Payload::Text(vec![
+                        json!("metadata"),
+                        json!({"type":"Buffer","base64":"AB7/"}),
+                        json!({"nested":[{"type":"Buffer","base64":""}]}),
+                    ])
+                );
+                responder.unwrap().send(vec![7u8]).unwrap();
+            })
+            .on("serverAckResult", move |result, _| {
+                server_ack.send(result).unwrap()
+            })
+            .connect_confirmed(wait)?;
+        client.emit_with_ack("exercise", json!("immediate"), wait, move |args, _| {
+            echo.send(args).unwrap()
+        })?;
+        connections.recv_timeout(wait).unwrap();
+        assert_eq!(
+            echoes.recv_timeout(wait).unwrap(),
+            Payload::Text(vec![
+                json!("immediate"),
+                json!({"type":"Buffer","base64":"CQ=="}),
+                json!({"nested":[{"type":"Buffer","base64":"CA=="}]}),
+            ])
+        );
+        assert_eq!(
+            server_acks.recv_timeout(wait).unwrap(),
+            Payload::from("binary")
+        );
+        client.emit("serverDisconnect", json!(null))?;
+        // A namespace disconnect uses its own switch even if transport retries are disabled.
+        connections.recv_timeout(wait).unwrap();
+        client.disconnect()?;
         Ok(())
     }
 

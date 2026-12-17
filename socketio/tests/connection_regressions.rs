@@ -369,6 +369,45 @@ mod asynchronous {
     }
 
     #[tokio::test]
+    async fn ack_responder_cannot_write_after_reconnection() {
+        let (initial, address) = listener().await;
+        let (replacement, next_address) = listener().await;
+        let (held, mut requests) = mpsc::unbounded_channel();
+        let dial = tokio::spawn(
+            ClientBuilder::new(address)
+                .transport_type(TransportType::Websocket)
+                .on_with_ack("request", move |_, _, reply| {
+                    held.send(reply.unwrap()).unwrap();
+                    async {}.boxed()
+                })
+                .on_reconnect(move || {
+                    let mut settings = ReconnectSettings::new();
+                    settings.address(next_address.clone());
+                    async move { settings }.boxed()
+                })
+                .connect_confirmed(WAIT),
+        );
+        let mut first = handshake(initial).await;
+        let client = timeout(WAIT, dial).await.unwrap().unwrap().unwrap();
+        send(&mut first, r#"427["request"]"#).await;
+        let responder = timeout(WAIT, requests.recv()).await.unwrap().unwrap();
+        drop(first);
+        let mut second = handshake(replacement).await;
+        // The second request proves that the replacement generation has been published.
+        send(&mut second, r#"427["request"]"#).await;
+        let fresh = timeout(WAIT, requests.recv()).await.unwrap().unwrap();
+        assert!(matches!(
+            responder.send(json!("stale")).await,
+            Err(rust_socketio::Error::IllegalActionBeforeOpen())
+        ));
+        fresh.send(json!("fresh")).await.unwrap();
+        assert_eq!(recv(&mut second).await, Message::text(r#"437["fresh"]"#));
+        timeout(WAIT, client.disconnect()).await.unwrap().unwrap();
+        assert_eq!(recv(&mut second).await, Message::text("41"));
+        assert_eq!(recv(&mut second).await, Message::text("1"));
+    }
+
+    #[tokio::test]
     async fn async_dispatches_zero_argument_events() {
         let (listener, address) = listener().await;
         let peer = tokio::spawn(send_events(listener));

@@ -1,11 +1,9 @@
-FROM node:12.18.1
+FROM node:26.15.0
 WORKDIR /test
-COPY . ./
-COPY start_test_server.sh ./
+COPY package.json package-lock.json ./
+RUN npm ci --ignore-scripts --no-audit --no-fund
 
+COPY . ./
 RUN cp cert/ca.crt /usr/local/share/ca-certificates/ && update-ca-certificates
 
-RUN npm install
-
-RUN chmod u+x start_test_server.sh
-CMD ./start_test_server.sh
+CMD ["sh", "./start_test_server.sh"]

@@ -7,6 +7,7 @@ use crate::{error::Result, packet::Packet, Error, Payload};
 use rust_engineio::packet::PacketId as EnginePacketId;
 
 pub(crate) const ATTACHMENT_TIMEOUT: Duration = rust_engineio::DEFAULT_CONNECT_TIMEOUT;
+pub(crate) const MAX_ATTACHMENTS: u8 = 10;
 
 /// 收集一条 Socket.IO 报文声明的二进制附件。
 ///
@@ -20,11 +21,17 @@ pub(crate) struct AttachmentCollector {
 
 impl AttachmentCollector {
     /// 按报文声明的附件数量创建收集器。
-    pub(crate) fn new(attachment_count: u8) -> Self {
-        Self {
+    pub(crate) fn new(attachment_count: u8) -> Result<Self> {
+        if attachment_count > MAX_ATTACHMENTS {
+            return Err(Error::TooManyAttachments {
+                count: attachment_count,
+                limit: MAX_ATTACHMENTS,
+            });
+        }
+        Ok(Self {
             remaining: attachment_count,
             attachments: Vec::with_capacity(attachment_count as usize),
-        }
+        })
     }
 
     /// 是否还需要继续接收附件报文。

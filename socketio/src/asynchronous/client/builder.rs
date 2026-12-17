@@ -11,9 +11,9 @@ use crate::{error::Result, Event, Payload, TlsConfig, TransportType};
 
 use super::{
     callback::{
-        Callback, DynAsyncAnyCallback, DynAsyncCallback, DynAsyncReconnectSettingsCallback,
+        Callback, DynAsyncAnyCallback, DynAsyncEventCallback, DynAsyncReconnectSettingsCallback,
     },
-    client::{Client, ReconnectSettings},
+    client::{AckResponder, Client, ReconnectSettings},
 };
 use crate::asynchronous::socket::Socket as InnerSocket;
 
@@ -23,7 +23,7 @@ use crate::asynchronous::socket::Socket as InnerSocket;
 /// acts the `build` method and returns a connected [`Client`].
 pub struct ClientBuilder {
     pub(crate) address: String,
-    pub(crate) on: HashMap<Event, Callback<DynAsyncCallback>>,
+    pub(crate) on: HashMap<Event, Callback<DynAsyncEventCallback>>,
     pub(crate) on_any: Option<Callback<DynAsyncAnyCallback>>,
     pub(crate) on_reconnect: Option<Callback<DynAsyncReconnectSettingsCallback>>,
     pub(crate) namespace: String,
@@ -180,15 +180,27 @@ impl ClientBuilder {
     /// ```
     ///
     #[cfg(feature = "async-callbacks")]
-    pub fn on<T: Into<Event>, F>(mut self, event: T, callback: F) -> Self
+    pub fn on<T: Into<Event>, F>(self, event: T, mut callback: F) -> Self
     where
-        F: for<'a> std::ops::FnMut(Payload, Client) -> BoxFuture<'static, ()>
+        F: FnMut(Payload, Client) -> BoxFuture<'static, ()> + 'static + Send + Sync,
+    {
+        self.on_with_ack(event, move |payload, client, _| callback(payload, client))
+    }
+
+    /// Like [`Self::on`], with an optional one-shot response for a server request.
+    /// `None` means the incoming event did not request an acknowledgement.
+    /// This uses the same registration as `on`; the last handler for the event wins.
+    pub fn on_with_ack<T: Into<Event>, F>(mut self, event: T, callback: F) -> Self
+    where
+        F: FnMut(Payload, Client, Option<AckResponder>) -> BoxFuture<'static, ()>
             + 'static
             + Send
             + Sync,
     {
-        self.on
-            .insert(event.into(), Callback::<DynAsyncCallback>::new(callback));
+        self.on.insert(
+            event.into(),
+            Callback::<DynAsyncEventCallback>::boxed(Box::new(callback)),
+        );
         self
     }
 

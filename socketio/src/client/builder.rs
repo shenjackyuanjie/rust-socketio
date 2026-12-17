@@ -1,12 +1,12 @@
 use super::super::{event::Event, payload::Payload};
 use super::callback::Callback;
 use super::client::Client;
-use crate::{RawClient, TlsConfig};
+use crate::{AckResponder, RawClient, TlsConfig};
 use rust_engineio::client::ClientBuilder as EngineIoClientBuilder;
 use rust_engineio::header::{HeaderMap, HeaderValue};
 use url::Url;
 
-use crate::client::callback::{SocketAnyCallback, SocketCallback};
+use crate::client::callback::{SocketAnyCallback, SocketEventCallback};
 use crate::error::Result;
 use std::collections::HashMap;
 use std::{
@@ -36,7 +36,7 @@ pub enum TransportType {
 #[derive(Clone)]
 pub struct ClientBuilder {
     pub(crate) address: String,
-    on: Arc<Mutex<HashMap<Event, Callback<SocketCallback>>>>,
+    on: Arc<Mutex<HashMap<Event, Callback<SocketEventCallback>>>>,
     on_any: Arc<Mutex<Option<Callback<SocketAnyCallback>>>>,
     /// 同一份回调表被所有克隆共享，正在执行回调的线程也必须跟着表走：
     /// 只有"这张表的回调栈里已经有本线程"才算重入，别的线程在用表不算。
@@ -175,14 +175,21 @@ impl ClientBuilder {
     ///     .connect();
     ///
     /// ```
-    // While present implementation doesn't require mut, it's reasonable to require mutability.
-    #[allow(unused_mut)]
-    pub fn on<T: Into<Event>, F>(mut self, event: T, callback: F) -> Self
+    pub fn on<T: Into<Event>, F>(self, event: T, mut callback: F) -> Self
     where
         F: FnMut(Payload, RawClient) + 'static + Send,
     {
-        let callback = Callback::<SocketCallback>::new(callback);
-        // SAFETY: Lock is held for such amount of time no code paths lead to a panic while lock is held
+        self.on_with_ack(event, move |payload, client, _| callback(payload, client))
+    }
+
+    /// Like [`Self::on`], with an optional one-shot response for a server request.
+    /// `None` means the incoming event did not request an acknowledgement.
+    /// This uses the same registration as `on`; the last handler for the event wins.
+    pub fn on_with_ack<T: Into<Event>, F>(self, event: T, callback: F) -> Self
+    where
+        F: FnMut(Payload, RawClient, Option<AckResponder>) + 'static + Send,
+    {
+        let callback = Callback::<SocketEventCallback>::boxed(Box::new(callback));
         self.on.lock().unwrap().insert(event.into(), callback);
         self
     }

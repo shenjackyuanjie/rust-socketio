@@ -16,7 +16,7 @@ use std::{
     pin::Pin,
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc, Mutex,
+        Arc, Mutex, Weak,
     },
 };
 
@@ -29,6 +29,7 @@ pub(crate) struct Socket {
     send_lock: Arc<tokio::sync::Mutex<bool>>,
     generator: StreamGenerator<Packet>,
     namespace: Arc<str>,
+    generation: Arc<()>,
     confirmed: Arc<Mutex<Option<Packet>>>,
 }
 
@@ -61,6 +62,7 @@ impl Socket {
                 namespace.clone(),
             )),
             namespace,
+            generation: Arc::new(()),
             confirmed: Arc::new(Mutex::new(None)),
         })
     }
@@ -75,6 +77,10 @@ impl Socket {
         self.connected.store(true, Ordering::Release);
 
         Ok(())
+    }
+
+    pub(super) fn generation(&self) -> Weak<()> {
+        Arc::downgrade(&self.generation)
     }
 
     pub(crate) async fn confirm(&self, timeout: std::time::Duration) -> Result<()> {
@@ -212,7 +218,7 @@ impl Socket {
         // Only handle attachments if there are any
         if socket_packet.attachment_count > 0 {
             let deadline = tokio::time::Instant::now() + ATTACHMENT_TIMEOUT;
-            let mut collector = AttachmentCollector::new(socket_packet.attachment_count);
+            let mut collector = AttachmentCollector::new(socket_packet.attachment_count)?;
             while collector.wants_more() {
                 if tokio::time::Instant::now() >= deadline {
                     return Err(Error::AttachmentTimeout);

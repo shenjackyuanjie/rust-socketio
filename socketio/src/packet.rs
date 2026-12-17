@@ -74,6 +74,27 @@ impl Packet {
         )?)
     }
 
+    pub(crate) fn ack_response(payload: Payload, namespace: String, id: i32) -> Self {
+        match payload {
+            Payload::Text(args) => Self::new(
+                PacketId::Ack,
+                namespace,
+                Some(serde_json::Value::Array(args).to_string()),
+                Some(id),
+                0,
+                None,
+            ),
+            Payload::Binary(bytes) => Self::new(
+                PacketId::BinaryAck,
+                namespace,
+                Some(r#"[{"_placeholder":true,"num":0}]"#.to_owned()),
+                Some(id),
+                1,
+                Some(vec![bytes]),
+            ),
+        }
+    }
+
     /// Returns a packet for a payload, could be used for both binary and non binary
     /// events and acks. Convenience method.
     #[inline]
