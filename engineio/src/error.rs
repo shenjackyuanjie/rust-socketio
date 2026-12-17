@@ -56,6 +56,8 @@ pub enum Error {
     PingTimeout(),
     #[error("Timed out while opening the connection or waiting for the server")]
     OpenTimeout(),
+    #[error("Timed out while writing to the transport")]
+    WriteTimeout(),
 }
 
 pub(crate) type Result<T> = std::result::Result<T, Error>;

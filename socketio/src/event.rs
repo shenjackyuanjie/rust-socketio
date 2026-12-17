@@ -1,5 +1,30 @@
 use std::fmt::{Display, Formatter, Result as FmtResult};
 
+use serde_json::Value;
+
+use crate::{error::Result, Error, Payload};
+
+/// The first string is the event name, even when there are no arguments.
+pub(crate) fn parse_event(data: Option<&str>) -> Result<Option<(Event, Payload)>> {
+    let Some(data) = data else {
+        return Ok(None);
+    };
+    let Ok(Value::Array(mut values)) = serde_json::from_str(data) else {
+        return Ok(None);
+    };
+    let event = match values.first() {
+        None => return Err(Error::IncompletePacket()),
+        Some(Value::String(name)) => {
+            let event = Event::from(name.as_str());
+            values.remove(0);
+            event
+        }
+        // Keep treating a non-string first argument as a default message.
+        Some(_) => Event::Message,
+    };
+    Ok(Some((event, Payload::Text(values))))
+}
+
 /// An `Event` in `socket.io` could either (`Message`, `Error`) or custom.
 #[derive(Debug, PartialEq, PartialOrd, Clone, Eq, Hash)]
 pub enum Event {

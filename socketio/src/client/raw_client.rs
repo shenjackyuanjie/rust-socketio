@@ -481,30 +481,8 @@ impl RawClient {
     /// A method that parses a packet and eventually calls the corresponding
     /// callback with the supplied data.
     fn handle_event(&self, packet: &Packet) -> Result<()> {
-        let Some(ref data) = packet.data else {
-            return Ok(());
-        };
-
-        // a socketio message always comes in one of the following two flavors (both JSON):
-        // 1: `["event", "msg", ...]`
-        // 2: `["msg"]`
-        // in case 2, the message is ment for the default message event, in case 1 the event
-        // is specified
-        if let Ok(Value::Array(contents)) = serde_json::from_str::<Value>(data) {
-            let (event, payloads) = match contents.len() {
-                0 => return Err(Error::IncompletePacket()),
-                1 => (Event::Message, contents.as_slice()),
-                // get rest of data if first is a event
-                _ => match contents.first() {
-                    Some(Value::String(ev)) => (Event::from(ev.as_str()), &contents[1..]),
-                    // get rest(1..) of them as data, not just take the 2nd element
-                    _ => (Event::Message, contents.as_slice()),
-                    // take them all as data
-                },
-            };
-
-            // call the correct callback
-            self.callback(&event, payloads.to_vec())?;
+        if let Some((event, payload)) = crate::event::parse_event(packet.data.as_deref())? {
+            self.callback(&event, payload)?;
         }
 
         Ok(())
@@ -830,7 +808,7 @@ mod test {
             Packet::new(
                 PacketId::Event,
                 nsp.clone(),
-                Some("[\"Hello from the message event!\"]".to_owned()),
+                Some("[\"message\",\"Hello from the message event!\"]".to_owned()),
                 None,
                 0,
                 None,

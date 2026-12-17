@@ -31,6 +31,8 @@ native-tls = { version = "0.2.18", optional = true }
 rustls = { version = "0.23.49", default-features = false, optional = true }
 
 [dev-dependencies]
+futures-util = { version = "0.3.34", default-features = false, features = ["sink"] }
+tokio-tungstenite = "0.30.0"
 serial_test = "4.0.1"
 rustls-pemfile = "2.2.0"
 rust_engineio = { version = "0.8.1", path = "../engineio", default-features = false, features = ["_test"] }

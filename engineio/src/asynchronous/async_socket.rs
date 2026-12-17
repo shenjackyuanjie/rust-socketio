@@ -1,16 +1,13 @@
-use std::{
-    fmt::Debug,
-    pin::Pin,
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc,
-    },
-};
+use std::{fmt::Debug, pin::Pin, sync::Arc};
 
 use async_stream::try_stream;
 use bytes::Bytes;
 use futures_util::{stream, Stream, StreamExt};
-use tokio::{runtime::Handle, sync::Mutex, time::Instant};
+use tokio::{
+    runtime::Handle,
+    sync::{watch, Mutex},
+    time::{timeout, Duration, Instant},
+};
 
 #[cfg(feature = "async-callbacks")]
 use super::callback::OptionalCallback;
@@ -19,12 +16,21 @@ use crate::{
     Packet, PacketId,
 };
 
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum State {
+    Opening,
+    Connected,
+    Closed,
+}
+
 #[derive(Clone)]
 pub struct Socket {
     handle: Handle,
     transport: Arc<Mutex<AsyncTransportType>>,
     transport_raw: AsyncTransportType,
-    connected: Arc<AtomicBool>,
+    state: Arc<watch::Sender<State>>,
     last_ping: Arc<Mutex<Instant>>,
     last_pong: Arc<Mutex<Instant>>,
     connection_data: Arc<HandshakePacket>,
@@ -61,7 +67,7 @@ impl Socket {
             handle: Handle::current(),
             transport: Arc::new(Mutex::new(transport.clone())),
             transport_raw: transport,
-            connected: Arc::new(AtomicBool::default()),
+            state: Arc::new(watch::channel(State::Opening).0),
             last_ping: Arc::new(Mutex::new(Instant::now())),
             last_pong: Arc::new(Mutex::new(Instant::now())),
             connection_data: Arc::new(handshake),
@@ -88,11 +94,19 @@ impl Socket {
 
         // emit a pong packet to keep trigger the ping cycle on the server
         // 首次 Pong 发成功才算真的连上：失败或被取消时不能留下"已连接"的假状态。
-        self.emit_unchecked(Packet::new(PacketId::Pong, Bytes::new()))
+        self.write(Packet::new(PacketId::Pong, Bytes::new()))
             .await?;
 
-        // SAFETY: Has valid handshake due to type
-        self.connected.store(true, Ordering::Release);
+        // A concurrent disconnect must not be overwritten by a successful write.
+        if !self.state.send_if_modified(|state| {
+            if *state == State::Closed {
+                return false;
+            }
+            *state = State::Connected;
+            true
+        }) {
+            return Err(Error::IllegalActionBeforeOpen());
+        }
 
         #[cfg(feature = "async-callbacks")]
         if let Some(on_open) = self.on_open.as_ref() {
@@ -118,6 +132,7 @@ impl Socket {
                 self.handle_data(packet.data.clone());
             }
             PacketId::Close => {
+                self.state.send_replace(State::Closed);
                 #[cfg(feature = "async-callbacks")]
                 self.handle_close();
             }
@@ -167,10 +182,10 @@ impl Socket {
     }
 
     pub async fn disconnect(&self) -> Result<()> {
-        let result = self.emit(Packet::new(PacketId::Close, Bytes::new())).await;
-
-        // 发送失败只说明对端已经不在了，本地状态仍然要清掉。
-        self.connected.store(false, Ordering::Release);
+        // Stop reads and ordinary writes before trying to tell the peer.
+        if self.state.send_replace(State::Closed) != State::Connected {
+            return Ok(());
+        }
 
         #[cfg(feature = "async-callbacks")]
         if let Some(on_close) = self.on_close.as_ref() {
@@ -178,22 +193,43 @@ impl Socket {
             self.handle.spawn(async move { on_close(()).await });
         }
 
-        result
+        timeout(
+            CLOSE_TIMEOUT,
+            self.write_packet(Packet::new(PacketId::Close, Bytes::new())),
+        )
+        .await
+        .map_err(|_| Error::WriteTimeout())?
     }
 
     /// Sends a packet to the server.
     pub async fn emit(&self, packet: Packet) -> Result<()> {
-        if !self.connected.load(Ordering::Acquire) {
+        if !self.is_connected() {
             let error = Error::IllegalActionBeforeOpen();
             self.call_error_callback(format!("{}", error));
             return Err(error);
         }
 
-        self.emit_unchecked(packet).await
+        self.write(packet).await
     }
 
-    /// 不做连接状态检查的发送：供 `connect()` 在置位前发送首个 Pong。
-    async fn emit_unchecked(&self, packet: Packet) -> Result<()> {
+    // Includes the transport mutex and the first Pong, not just the syscall.
+    async fn write(&self, packet: Packet) -> Result<()> {
+        let result = tokio::select! {
+            biased;
+            _ = self.closed() => return Err(Error::IllegalActionBeforeOpen()),
+            result = timeout(crate::DEFAULT_CONNECT_TIMEOUT, self.write_packet(packet)) => {
+                result.unwrap_or(Err(Error::WriteTimeout()))
+            }
+        };
+        if let Err(error) = &result {
+            // A failed write can leave a partial frame queued. Do not reuse this connection.
+            self.state.send_replace(State::Closed);
+            self.call_error_callback(error.to_string());
+        }
+        result
+    }
+
+    async fn write_packet(&self, packet: Packet) -> Result<()> {
         let is_binary = packet.packet_id == PacketId::MessageBinary;
 
         // send a post request with the encoded payload as body
@@ -205,14 +241,7 @@ impl Socket {
         };
 
         let lock = self.transport.lock().await;
-        let fut = lock.as_transport().emit(data, is_binary);
-
-        if let Err(error) = fut.await {
-            self.call_error_callback(error.to_string());
-            return Err(error);
-        }
-
-        Ok(())
+        lock.as_transport().emit(data, is_binary).await
     }
 
     /// Calls the error callback with a given message.
@@ -230,7 +259,12 @@ impl Socket {
 
     // Check if the underlying transport client is connected.
     pub(crate) fn is_connected(&self) -> bool {
-        self.connected.load(Ordering::Acquire)
+        *self.state.borrow() == State::Connected
+    }
+
+    async fn closed(&self) {
+        let mut state = self.state.subscribe();
+        let _ = state.wait_for(|state| *state == State::Closed).await;
     }
 
     pub(crate) async fn pinged(&self) {
@@ -272,8 +306,6 @@ impl Socket {
             let on_close = on_close.clone();
             self.handle.spawn(async move { on_close(()).await });
         }
-
-        self.connected.store(false, Ordering::Release);
     }
 
     /// Returns the packet stream for the client.
@@ -290,14 +322,24 @@ impl Socket {
         stream::unfold(
             Self::stream(self.transport_raw.clone(), pending),
             |mut stream| async {
-                // Wait for the next payload or until we should have received the next ping.
-                match tokio::time::timeout(
-                    std::time::Duration::from_millis(self.time_to_next_ping().await),
-                    stream.next(),
-                )
-                .await
-                {
-                    Ok(result) => result.map(|result| (result, stream)),
+                let next = tokio::select! {
+                    biased;
+                    _ = self.closed() => return None,
+                    next = async {
+                        timeout(Duration::from_millis(self.time_to_next_ping().await), stream.next()).await
+                    } => next,
+                };
+                match next {
+                    Ok(Some(packet)) => {
+                        if packet.is_err() {
+                            self.state.send_replace(State::Closed);
+                        }
+                        Some((packet, stream))
+                    }
+                    Ok(None) => {
+                        self.state.send_replace(State::Closed);
+                        None
+                    }
                     // We didn't receive a ping in time and now consider the connection as closed.
                     Err(_) => {
                         // Be nice and disconnect properly.
@@ -320,7 +362,7 @@ impl Debug for Socket {
         let mut debug = f.debug_struct("Socket");
         let debug = debug
             .field("transport", &self.transport)
-            .field("connected", &self.connected)
+            .field("state", &self.state)
             .field("last_ping", &self.last_ping)
             .field("last_pong", &self.last_pong)
             .field("connection_data", &self.connection_data);

@@ -44,7 +44,7 @@ var callback = client => {
         client.client.conn.close();
     })
 
-    client.emit('Hello from the message event!');
+    client.emit('message', 'Hello from the message event!');
     client.emit('test', 'Hello from the test event!');
     client.emit(Buffer.from([4, 5, 6]));
     client.emit('test', Buffer.from([1, 2, 3]));

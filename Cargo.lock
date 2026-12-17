@@ -1422,6 +1422,7 @@ dependencies = [
  "serial_test",
  "thiserror",
  "tokio",
+ "tokio-tungstenite",
  "url",
 ]
 

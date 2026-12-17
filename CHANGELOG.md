@@ -39,6 +39,16 @@ The format is based on [Keep a Changelog], and this project adheres to
 
 ## _[Unreleased]_
 
+### Fixed
+
+- 同步与异步客户端按事件名分发零参数事件。`authFailed` 等具名回调和 `on_any`
+  现在收到空 `Payload::Text`，不再把事件名误交给 `message`；带参数的 `message` 不变。
+- 异步 `Client::disconnect().await` 先停止接收、在途重连和退避，再在一秒内尽力通知服务端。
+  从客户端回调外调用时会等待任务退出并释放待确认的 ACK；从同一客户端的回调内调用时只请求停止，
+  不等待自己。尚未完成的异步回调可能在停止时被取消。
+- 异步传输写入（含 WebSocket 写入、首个 Pong 和 Socket.IO 命名空间 CONNECT 的发送）
+  受到 15 秒超时限制。CONNECT 仍以发送完成为准，不等待命名空间回包；同步传输的超时策略不变。
+
 ## <a name="081">[0.8.1] - _Protocol framing, reconnect state machine and ACK lifetime_ </a>
 
 _2026.12.14_

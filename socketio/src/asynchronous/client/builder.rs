@@ -423,8 +423,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     /// Connects the socket to a certain endpoint. This returns a connected
     /// [`Client`] instance. This method returns an [`std::result::Result::Err`]
-    /// value if something goes wrong during connection. Also starts a separate
-    /// thread to start polling for packets. Used with callbacks.
+    /// value if something goes wrong during connection. Also starts a
+    /// Tokio task to receive packets and dispatch callbacks.
     /// # Example
     /// ```rust
     /// use rust_socketio::{asynchronous::ClientBuilder, Payload};
@@ -449,8 +449,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// }
     /// ```
     pub async fn connect(self) -> Result<Client> {
-        let mut socket = self.connect_manual().await?;
-        socket.poll_stream().await?;
+        let socket = self.connect_manual().await?;
+        socket.poll_stream().await;
 
         Ok(socket)
     }
