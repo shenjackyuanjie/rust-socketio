@@ -51,6 +51,10 @@ The format is based on [Keep a Changelog], and this project adheres to
 - 同步 Engine.IO 读到传输终止错误后不再重复返回错误；迭代结束且只通知一次关闭。调用方自己的读取期限不关闭连接。
 - Docker 测试夹具在宿主机上仅发布到 IPv4 回环地址；容器间使用各自的内部测试网络。
 
+### Documentation
+
+- 说明同步/异步客户端重连的次数限制与退避时间窗口彼此独立；注明毫秒单位、抖动与首轮行为差异，不扩展默认重连预算。
+
 ## <a name="090">[0.9.0] - _Namespace confirmation and bidirectional acknowledgements_ </a>
 
 _2026.12.18_

@@ -49,7 +49,7 @@ pub struct ClientBuilder {
     confirmation_timeout: Option<Duration>,
     pub(crate) reconnect: bool,
     pub(crate) reconnect_on_disconnect: bool,
-    // None reconnect attempts represent infinity.
+    // None means no attempt-count limit; the backoff time budget still applies.
     pub(crate) max_reconnect_attempts: Option<u8>,
     pub(crate) reconnect_delay_min: u64,
     pub(crate) reconnect_delay_max: u64,
@@ -100,7 +100,6 @@ impl ClientBuilder {
             confirmation_timeout: None,
             reconnect: true,
             reconnect_on_disconnect: false,
-            // None means infinity
             max_reconnect_attempts: None,
             reconnect_delay_min: 1000,
             reconnect_delay_max: 5000,
@@ -141,6 +140,9 @@ impl ClientBuilder {
         self
     }
 
+    /// Sets the initial and maximum base backoff intervals, in milliseconds.
+    /// Random jitter may put actual delays outside those values. The blocking
+    /// client waits before its first reconnect attempt.
     pub fn reconnect_delay(mut self, min: u64, max: u64) -> Self {
         self.reconnect_delay_min = min;
         self.reconnect_delay_max = max;
@@ -148,9 +150,9 @@ impl ClientBuilder {
         self
     }
 
-    /// 限制"一次断开"内最多尝试几次重连；未设置表示不限制。
-    ///
-    /// 计数在每次新故障后重新开始，是单次故障的预算而不是整个进程的上限。
+    /// Caps attempts per disconnection; by default there is no attempt-count cap.
+    /// Even without one, the default backoff stops scheduling after its roughly
+    /// 15-minute elapsed window. This does not interrupt an in-progress attempt.
     pub fn max_reconnect_attempts(mut self, reconnect_attempts: u8) -> Self {
         self.max_reconnect_attempts = Some(reconnect_attempts);
         self
