@@ -82,14 +82,10 @@ impl Socket {
     }
 
     pub fn disconnect(&self) -> Result<()> {
-        // will not succeed when connection to the server is interrupted
-        let _ = self.emit(Packet::new(PacketId::Close, Bytes::new()));
-
-        // 本地状态必须清掉：发送失败只说明对端已经不在了。
-        self.connected.store(false, Ordering::Release);
-
-        if let Some(on_close) = self.on_close.as_ref() {
-            spawn_scoped!(on_close(()));
+        if self.connected.swap(false, Ordering::AcqRel) {
+            // 先结束本地状态；尝试通知对端的写入不再走普通的连接状态检查。
+            let _ = self.emit_unchecked(Packet::new(PacketId::Close, Bytes::new()));
+            self.call_close_callback();
         }
 
         Ok(())
@@ -99,11 +95,13 @@ impl Socket {
         if !self.connected.swap(false, Ordering::AcqRel) {
             return Ok(());
         }
-        let deadline = Instant::now()
+        let result = Instant::now()
             .checked_add(timeout)
-            .ok_or(Error::WriteTimeout())?;
-        let result = self.write(Packet::new(PacketId::Close, Bytes::new()), Some(deadline));
-        self.handle_close();
+            .ok_or(Error::WriteTimeout())
+            .and_then(|deadline| {
+                self.write(Packet::new(PacketId::Close, Bytes::new()), Some(deadline))
+            });
+        self.call_close_callback();
         result
     }
 
@@ -269,11 +267,15 @@ impl Socket {
     }
 
     pub(crate) fn handle_close(&self) {
+        if self.connected.swap(false, Ordering::AcqRel) {
+            self.call_close_callback();
+        }
+    }
+
+    fn call_close_callback(&self) {
         if let Some(on_close) = self.on_close.as_ref() {
             spawn_scoped!(on_close(()));
         }
-
-        self.connected.store(false, Ordering::Release);
     }
 }
 

@@ -343,6 +343,17 @@ impl Client {
     }
 
     fn poll_packet(&self, deadline: Option<Instant>) -> Result<Option<Packet>> {
+        let result = self.read_packet(deadline);
+        // 应用级读取期限只取消本次读取，真正的传输/协议错误才结束连接。
+        if let Err(error) = &result
+            && !matches!(error, Error::ReadDeadline())
+        {
+            self.socket.handle_close();
+        }
+        result
+    }
+
+    fn read_packet(&self, deadline: Option<Instant>) -> Result<Option<Packet>> {
         let packet = self.socket.poll(deadline)?;
         if let Some(packet) = packet {
             // check for the appropriate action or callback
