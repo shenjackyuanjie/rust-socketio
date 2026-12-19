@@ -60,12 +60,16 @@ impl PollingTransport {
         Box::pin(try_stream! {
             loop {
                 // 每次请求前取一次 URL 快照，`set_base_url` 之后 GET 才会用上新的 sid。
-                // 整篇响应读完后才交给解码器：HTTP 分块不是 Engine.IO 的报文边界。
                 let url = base_url.read().await.clone();
-                yield client
+                let response = client
                     .get(crate::transport::with_cache_buster(url))
-                    .send().await?
-                    .bytes().await?;
+                    .send().await?;
+                let status = response.status();
+                if !status.is_success() {
+                    Err::<(), _>(Error::IncompleteHttp(status.as_u16()))?;
+                }
+                // 整篇响应读完后才交给解码器：HTTP 分块不是 Engine.IO 的报文边界。
+                yield response.bytes().await?;
             }
         })
     }

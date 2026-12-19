@@ -78,12 +78,12 @@ impl Transport for PollingTransport {
     }
 
     fn poll(&self, timeout: Duration) -> Result<Bytes> {
-        Ok(self
-            .client
-            .get(self.address()?)
-            .timeout(timeout)
-            .send()?
-            .bytes()?)
+        let response = self.client.get(self.address()?).timeout(timeout).send()?;
+        let status = response.status();
+        if !status.is_success() {
+            return Err(Error::IncompleteHttp(status.as_u16()));
+        }
+        Ok(response.bytes()?)
     }
 
     fn base_url(&self) -> Result<Url> {
