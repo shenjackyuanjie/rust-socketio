@@ -24,6 +24,7 @@ impl std::fmt::Debug for PollingTransport {
         f.debug_struct("PollingTransport")
             .field("client", &self.client)
             .field("base_url", &self.base_url)
+            .field("max_response_bytes", &self.max_response_bytes)
             .finish()
     }
 }
