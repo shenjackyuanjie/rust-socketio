@@ -50,6 +50,7 @@ The format is based on [Keep a Changelog], and this project adheres to
 - 同步和异步 Engine.IO polling GET 在读取响应体前检查 HTTP 状态：非 2xx 响应返回保留状态码的 `Error::IncompleteHttp`，成功响应仍读取完整响应体后解包。
 - 同步 Engine.IO 读到传输终止错误后不再重复返回错误；迭代结束且只通知一次关闭。调用方自己的读取期限不关闭连接。
 - Docker 测试夹具在宿主机上仅发布到 IPv4 回环地址；容器间使用各自的内部测试网络。
+- 同步 Engine.IO HTTP polling 按连接串行提交业务包和自动 Pong；等待前一笔 POST 完成计入写入期限，GET 长轮询仍可独立进行。
 
 ### Documentation
 

@@ -6,14 +6,66 @@ use reqwest::{
     blocking::{Client, ClientBuilder},
     header::HeaderMap,
 };
-use std::sync::{Arc, RwLock};
-use std::time::Duration;
+use std::sync::{Arc, Condvar, Mutex, RwLock};
+use std::time::{Duration, Instant};
 use url::Url;
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct PollingTransport {
     client: Arc<Client>,
     base_url: Arc<RwLock<Url>>,
+    post_gate: Arc<PostGate>,
+}
+
+impl std::fmt::Debug for PollingTransport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PollingTransport")
+            .field("client", &self.client)
+            .field("base_url", &self.base_url)
+            .finish()
+    }
+}
+
+#[derive(Default)]
+struct PostGate {
+    // 互斥锁只保护占用状态；HTTP 等待期间不持有它。
+    in_flight: Mutex<bool>,
+    available: Condvar,
+}
+
+impl PostGate {
+    fn acquire(&self, deadline: Instant) -> Result<PostPermit<'_>> {
+        let in_flight = self.in_flight.lock()?;
+        let (mut in_flight, _) = self.available.wait_timeout_while(
+            in_flight,
+            remaining_write_time(deadline)?,
+            |in_flight| *in_flight,
+        )?;
+        if *in_flight {
+            return Err(Error::WriteTimeout());
+        }
+        *in_flight = true;
+        Ok(PostPermit(self))
+    }
+}
+
+struct PostPermit<'a>(&'a PostGate);
+
+impl Drop for PostPermit<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut in_flight) = self.0.in_flight.lock() {
+            *in_flight = false;
+        }
+        self.0.available.notify_one();
+    }
+}
+
+fn remaining_write_time(deadline: Instant) -> Result<Duration> {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Err(Error::WriteTimeout());
+    }
+    Ok(remaining)
 }
 
 impl PollingTransport {
@@ -43,6 +95,7 @@ impl PollingTransport {
         PollingTransport {
             client: Arc::new(client),
             base_url: Arc::new(RwLock::new(url)),
+            post_gate: Arc::new(PostGate::default()),
         }
     }
 }
@@ -53,27 +106,32 @@ impl Transport for PollingTransport {
     }
 
     fn emit_with_timeout(&self, data: Bytes, is_binary_att: bool, timeout: Duration) -> Result<()> {
+        let deadline = Instant::now()
+            .checked_add(timeout)
+            .ok_or(Error::WriteTimeout())?;
         let data_to_send = if is_binary_att {
             // 二进制附件按 Engine.IO 的 `b` + base64 形式编码，复用 `Packet` 的既有实现
             Bytes::from(crate::Packet::new(crate::PacketId::MessageBinary, data))
         } else {
             data
         };
-        let status = self
+        // 业务包与自动 Pong 共用闸门，读侧长轮询不经过这里。
+        let _permit = self.post_gate.acquire(deadline)?;
+        let mut response = self
             .client
             .post(self.address()?)
             .body(data_to_send)
-            // 没有期限时，服务端接了请求却不回包会让调用方一直阻塞。
-            .timeout(timeout)
-            .send()?
-            .status()
-            .as_u16();
+            .timeout(remaining_write_time(deadline)?)
+            .send()?;
+        let status = response.status().as_u16();
 
         if status != 200 {
             let error = Error::IncompleteHttp(status);
             return Err(error);
         }
 
+        // 收完 POST 响应后再放行下一次写入，不缓存响应体。
+        response.copy_to(&mut std::io::sink())?;
         Ok(())
     }
 
@@ -100,6 +158,85 @@ impl Transport for PollingTransport {
         }
         *self.base_url.write()? = url;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod post_tests {
+    use super::*;
+    use tokio::{
+        io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+        net::{TcpListener, TcpStream},
+        task::spawn_blocking,
+        time::timeout,
+    };
+
+    async fn expect_post(listener: &TcpListener, packet: &[u8]) -> TcpStream {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut reader = BufReader::new(&mut stream);
+        let mut line = String::new();
+        reader.read_line(&mut line).await.unwrap();
+        assert!(line.starts_with("POST "));
+        loop {
+            line.clear();
+            assert_ne!(reader.read_line(&mut line).await.unwrap(), 0);
+            if line == "\r\n" {
+                break;
+            }
+        }
+        let mut body = vec![0; packet.len()];
+        reader.read_exact(&mut body).await.unwrap();
+        assert_eq!(body, packet);
+        stream
+    }
+
+    #[tokio::test]
+    async fn polling_post_timeout_includes_waiting_for_clone() {
+        const WAIT: Duration = Duration::from_secs(5);
+        const REPLY: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n";
+        timeout(WAIT, async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = Url::parse(&format!(
+                "http://{}/engine.io/?EIO=4&sid=local",
+                listener.local_addr().unwrap()
+            ))
+            .unwrap();
+            let transport = spawn_blocking(move || PollingTransport::new(url, None, None))
+                .await
+                .unwrap();
+            let first = transport.clone();
+            let first = spawn_blocking(move || {
+                first.emit_with_timeout(Bytes::from_static(b"4first"), false, WAIT)
+            });
+            let mut first_peer = expect_post(&listener, b"4first").await;
+            // 响应头已到，但第一笔 POST 只有读完正文才算完成。
+            first_peer.write_all(REPLY).await.unwrap();
+
+            let second = transport.clone();
+            let second = spawn_blocking(move || {
+                second.emit_with_timeout(
+                    Bytes::from_static(b"4second"),
+                    false,
+                    Duration::from_millis(200),
+                )
+            });
+            tokio::select! {
+                result = second => assert!(matches!(result.unwrap(), Err(Error::WriteTimeout()))),
+                _ = listener.accept() => panic!("第一笔 POST 完成前收到了第二笔"),
+            }
+            first_peer.write_all(b"ok").await.unwrap();
+            first.await.unwrap().unwrap();
+
+            let second = spawn_blocking(move || {
+                transport.emit_with_timeout(Bytes::from_static(b"4second"), false, WAIT)
+            });
+            let mut second_peer = expect_post(&listener, b"4second").await;
+            second_peer.write_all(REPLY).await.unwrap();
+            second_peer.write_all(b"ok").await.unwrap();
+            second.await.unwrap().unwrap();
+        })
+        .await
+        .unwrap();
     }
 }
 
