@@ -1,6 +1,7 @@
-use crate::TlsConfig;
 use crate::error::{Error, Result};
+use crate::polling_response::PollingResponseBody;
 use crate::transport::Transport;
+use crate::{DEFAULT_MAX_POLLING_RESPONSE_BYTES, TlsConfig};
 use bytes::Bytes;
 use reqwest::{
     blocking::{Client, ClientBuilder},
@@ -14,6 +15,7 @@ use url::Url;
 pub struct PollingTransport {
     client: Arc<Client>,
     base_url: Arc<RwLock<Url>>,
+    max_response_bytes: usize,
     post_gate: Arc<PostGate>,
 }
 
@@ -69,11 +71,26 @@ fn remaining_write_time(deadline: Instant) -> Result<Duration> {
 }
 
 impl PollingTransport {
-    /// Creates an instance of `PollingTransport`.
+    /// 使用 [`DEFAULT_MAX_POLLING_RESPONSE_BYTES`] 创建 polling 传输。
     pub fn new(
         base_url: Url,
         tls_config: Option<TlsConfig>,
         opening_headers: Option<HeaderMap>,
+    ) -> Self {
+        Self::new_with_max_response_bytes(
+            base_url,
+            tls_config,
+            opening_headers,
+            DEFAULT_MAX_POLLING_RESPONSE_BYTES,
+        )
+    }
+
+    /// 指定每个成功 GET 的响应体字节上限（包含等于上限，`0` 表示仅接受空响应体）。
+    pub fn new_with_max_response_bytes(
+        base_url: Url,
+        tls_config: Option<TlsConfig>,
+        opening_headers: Option<HeaderMap>,
+        max_response_bytes: usize,
     ) -> Self {
         let client = match (tls_config, opening_headers) {
             (Some(config), Some(map)) => ClientBuilder::new()
@@ -96,6 +113,7 @@ impl PollingTransport {
             client: Arc::new(client),
             base_url: Arc::new(RwLock::new(url)),
             post_gate: Arc::new(PostGate::default()),
+            max_response_bytes,
         }
     }
 }
@@ -136,12 +154,12 @@ impl Transport for PollingTransport {
     }
 
     fn poll(&self, timeout: Duration) -> Result<Bytes> {
-        let response = self.client.get(self.address()?).timeout(timeout).send()?;
+        let mut response = self.client.get(self.address()?).timeout(timeout).send()?;
         let status = response.status();
         if !status.is_success() {
             return Err(Error::IncompleteHttp(status.as_u16()));
         }
-        Ok(response.bytes()?)
+        PollingResponseBody::new(self.max_response_bytes).read_blocking(&mut response)
     }
 
     fn base_url(&self) -> Result<Url> {
@@ -276,8 +294,8 @@ mod test {
         url.query_pairs_mut().append_pair("transport", "polling");
         assert_eq!(
             format!(
-                "PollingTransport {{ client: {:?}, base_url: RwLock {{ data: {:?}, poisoned: false, .. }} }}",
-                transport.client, url
+                "PollingTransport {{ client: {:?}, base_url: RwLock {{ data: {:?}, poisoned: false, .. }}, max_response_bytes: {} }}",
+                transport.client, url, transport.max_response_bytes
             ),
             format!("{:?}", transport)
         );

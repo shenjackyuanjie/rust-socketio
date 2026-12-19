@@ -21,6 +21,7 @@ pub struct ClientBuilder {
     url: Url,
     tls_config: Option<TlsConfig>,
     headers: Option<HeaderMap>,
+    max_polling_response_bytes: usize,
     handshake: Option<HandshakePacket>,
     /// 握手响应里同批到达的其它包，交给 Socket 先消费。
     pending: Vec<Packet>,
@@ -45,6 +46,7 @@ impl ClientBuilder {
             url,
             headers: None,
             tls_config: None,
+            max_polling_response_bytes: crate::DEFAULT_MAX_POLLING_RESPONSE_BYTES,
             handshake: None,
             pending: Vec::new(),
             on_close: OptionalCallback::default(),
@@ -64,6 +66,15 @@ impl ClientBuilder {
     /// Specify transport's HTTP headers
     pub fn headers(mut self, headers: HeaderMap) -> Self {
         self.headers = Some(headers);
+        self
+    }
+
+    /// 设置单个 polling GET 响应体的字节上限，包括 polling 握手和回退。
+    ///
+    /// 默认 64 MiB，是客户端的本地限制而不是 Engine.IO 的协议默认值。可按正常业务报文大小调整；
+    /// 等于上限可读，`0` 只接受空响应体。不影响 POST 或 WebSocket。
+    pub fn max_polling_response_bytes(mut self, max_bytes: usize) -> Self {
+        self.max_polling_response_bytes = max_bytes;
         self
     }
 
@@ -166,8 +177,12 @@ impl ClientBuilder {
         };
 
         // Start with polling transport
-        let mut transport =
-            PollingTransport::new(self.url.clone(), self.tls_config.clone(), headers);
+        let mut transport = PollingTransport::new_with_max_response_bytes(
+            self.url.clone(),
+            self.tls_config.clone(),
+            headers,
+            self.max_polling_response_bytes,
+        );
 
         self.handshake_with_transport(&mut transport).await
     }
@@ -189,10 +204,11 @@ impl ClientBuilder {
         self.handshake().await?;
 
         // Make a polling transport with new sid
-        let transport = PollingTransport::new(
+        let transport = PollingTransport::new_with_max_response_bytes(
             self.url,
             self.tls_config,
             self.headers.map(TryInto::try_into).transpose()?,
+            self.max_polling_response_bytes,
         );
 
         // SAFETY: handshake function called previously.

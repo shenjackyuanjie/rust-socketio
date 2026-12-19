@@ -46,6 +46,10 @@ The format is based on [Keep a Changelog], and this project adheres to
 
 ### Fixed
 
+- 同步和异步 Engine.IO polling GET 按实际合并的响应体字节数限制单次读取，默认 64 MiB；
+  超限返回 `Error::PollingResponseTooLarge`，限内仍收齐后解包。该值不是 Engine.IO 协议默认值；
+  可用 Engine.IO 或 Socket.IO 的 `ClientBuilder::max_polling_response_bytes` 按正常业务尺寸调整，
+  polling 握手、传输回退和重连沿用该设置。
 - 同步和异步 Engine.IO 统一计算心跳期限，保留正常协商的 `pingInterval + pingTimeout`，并避免计时溢出或期限超出运行时的可表示范围。
 - 同步和异步 Engine.IO polling GET 在读取响应体前检查 HTTP 状态：非 2xx 响应返回保留状态码的 `Error::IncompleteHttp`，成功响应仍读取完整响应体后解包。
 - 同步 Engine.IO 读到传输终止错误后不再重复返回错误；迭代结束且只通知一次关闭。调用方自己的读取期限不关闭连接。

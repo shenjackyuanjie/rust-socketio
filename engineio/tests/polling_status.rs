@@ -17,6 +17,8 @@ use tokio::{
 use url::Url;
 
 const WAIT: Duration = Duration::from_secs(5);
+// 两条消息完整合并的正文长度，不包含 HTTP 分块的元数据。
+const BODY_LEN: usize = b"4hello\x1e4world".len();
 
 async fn polling_server() -> (Url, JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -63,7 +65,7 @@ fn assert_packets(packets: Vec<Packet>) {
 async fn blocking_polling_checks_status_and_decodes_full_success_body() {
     let (url, server) = polling_server().await;
     spawn_blocking(move || {
-        let transport = PollingTransport::new(url, None, None);
+        let transport = PollingTransport::new_with_max_response_bytes(url, None, None, BODY_LEN);
         let body = transport.poll(WAIT).unwrap();
         assert_packets(transport.decode(body).unwrap());
         assert!(matches!(
@@ -79,7 +81,8 @@ async fn blocking_polling_checks_status_and_decodes_full_success_body() {
 #[tokio::test]
 async fn async_polling_checks_status_and_decodes_full_success_body() {
     let (url, server) = polling_server().await;
-    let mut transport = async_transports::PollingTransport::new(url, None, None);
+    let mut transport =
+        async_transports::PollingTransport::new_with_max_response_bytes(url, None, None, BODY_LEN);
     let body = timeout(WAIT, transport.next())
         .await
         .unwrap()

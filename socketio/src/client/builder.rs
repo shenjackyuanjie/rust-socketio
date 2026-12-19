@@ -45,6 +45,7 @@ pub struct ClientBuilder {
     tls_config: Option<TlsConfig>,
     opening_headers: Option<HeaderMap>,
     transport_type: TransportType,
+    max_polling_response_bytes: usize,
     auth: Option<serde_json::Value>,
     confirmation_timeout: Option<Duration>,
     pub(crate) reconnect: bool,
@@ -96,6 +97,7 @@ impl ClientBuilder {
             tls_config: None,
             opening_headers: None,
             transport_type: TransportType::Any,
+            max_polling_response_bytes: rust_engineio::DEFAULT_MAX_POLLING_RESPONSE_BYTES,
             auth: None,
             confirmation_timeout: None,
             reconnect: true,
@@ -343,6 +345,15 @@ let socket = ClientBuilder::new("http://localhost:4200/")
         self
     }
 
+    /// 设置单个 Engine.IO polling GET 响应体的字节上限，包括握手、回退和重连。
+    ///
+    /// 默认 64 MiB，是本地限制而不是 Engine.IO 的协议默认值。可按正常业务报文大小调整；
+    /// 等于上限可读，`0` 只接受空响应体。不影响 POST 或 WebSocket。
+    pub fn max_polling_response_bytes(mut self, max_bytes: usize) -> Self {
+        self.max_polling_response_bytes = max_bytes;
+        self
+    }
+
     /// Opens the Engine.IO connection, sends CONNECT, and starts a polling thread.
     /// Use [`Self::connect_confirmed`] to wait for the namespace to accept the connection.
     /// A later CONNECT_ERROR for the target namespace is reported through the `error`
@@ -402,7 +413,8 @@ let socket = ClientBuilder::new("http://localhost:4200/")
             url.set_path("/socket.io/");
         }
 
-        let mut builder = EngineIoClientBuilder::new(url);
+        let mut builder = EngineIoClientBuilder::new(url)
+            .max_polling_response_bytes(self.max_polling_response_bytes);
 
         if let Some(tls_config) = self.tls_config {
             builder = builder.tls_config(tls_config);

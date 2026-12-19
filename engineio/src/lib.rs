@@ -85,6 +85,7 @@ pub mod client;
 pub mod header;
 mod heartbeat;
 pub mod packet;
+mod polling_response;
 mod socket;
 pub mod transport;
 pub mod transports;
@@ -96,6 +97,12 @@ pub const ENGINE_IO_VERSION: i32 = 4;
 /// 这是每一步各自的预算，不是整次连接的总预算。服务端接受连接却不回包时，没有期限的等待
 /// 会一直挂着，调用方永远拿不到失败。
 pub const DEFAULT_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// 客户端对单个 polling GET 响应体设置的默认上限（64 MiB）。
+///
+/// 取与现有 WebSocket 单消息限制相近的量级，不是 Engine.IO 协议规定的默认值，
+/// 也不等同于握手中的 `maxPayload`。可按业务需要用客户端构建器调整。
+pub const DEFAULT_MAX_POLLING_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
 
 /// Engine.IO 的 `t` 查询参数，用于绕开中间层缓存。
 ///

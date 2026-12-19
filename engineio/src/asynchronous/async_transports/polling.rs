@@ -9,8 +9,9 @@ use std::{pin::Pin, sync::Arc};
 use tokio::sync::RwLock;
 use url::Url;
 
-use crate::TlsConfig;
 use crate::asynchronous::generator::StreamGenerator;
+use crate::polling_response::PollingResponseBody;
+use crate::{DEFAULT_MAX_POLLING_RESPONSE_BYTES, TlsConfig};
 use crate::{Error, asynchronous::transport::AsyncTransport, error::Result};
 
 /// An asynchronous polling type. Makes use of the nonblocking reqwest types and
@@ -23,10 +24,26 @@ pub struct PollingTransport {
 }
 
 impl PollingTransport {
+    /// 使用 [`DEFAULT_MAX_POLLING_RESPONSE_BYTES`] 创建 polling 传输。
     pub fn new(
         base_url: Url,
         tls_config: Option<TlsConfig>,
         opening_headers: Option<HeaderMap>,
+    ) -> Self {
+        Self::new_with_max_response_bytes(
+            base_url,
+            tls_config,
+            opening_headers,
+            DEFAULT_MAX_POLLING_RESPONSE_BYTES,
+        )
+    }
+
+    /// 指定每个成功 GET 的响应体字节上限（包含等于上限，`0` 表示仅接受空响应体）。
+    pub fn new_with_max_response_bytes(
+        base_url: Url,
+        tls_config: Option<TlsConfig>,
+        opening_headers: Option<HeaderMap>,
+        max_response_bytes: usize,
     ) -> Self {
         let client = match (tls_config, opening_headers) {
             (Some(config), Some(map)) => ClientBuilder::new()
@@ -48,7 +65,11 @@ impl PollingTransport {
 
         PollingTransport {
             client: client.clone(),
-            generator: StreamGenerator::new(Self::stream(Arc::clone(&base_url), client)),
+            generator: StreamGenerator::new(Self::stream(
+                Arc::clone(&base_url),
+                client,
+                max_response_bytes,
+            )),
             base_url,
         }
     }
@@ -56,12 +77,13 @@ impl PollingTransport {
     fn stream(
         base_url: Arc<RwLock<Url>>,
         client: Client,
+        max_response_bytes: usize,
     ) -> Pin<Box<dyn Stream<Item = Result<Bytes>> + 'static + Send>> {
         Box::pin(try_stream! {
             loop {
                 // 每次请求前取一次 URL 快照，`set_base_url` 之后 GET 才会用上新的 sid。
                 let url = base_url.read().await.clone();
-                let response = client
+                let mut response = client
                     .get(crate::transport::with_cache_buster(url))
                     .send().await?;
                 let status = response.status();
@@ -69,7 +91,12 @@ impl PollingTransport {
                     Err::<(), _>(Error::IncompleteHttp(status.as_u16()))?;
                 }
                 // 整篇响应读完后才交给解码器：HTTP 分块不是 Engine.IO 的报文边界。
-                yield response.bytes().await?;
+                let mut body = PollingResponseBody::new(max_response_bytes);
+                while let Some(chunk) = response.chunk().await? {
+                    body.append(&chunk)?;
+                }
+                drop(response);
+                yield body.finish();
             }
         })
     }

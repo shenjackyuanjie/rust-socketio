@@ -30,6 +30,7 @@ pub struct ClientBuilder {
     tls_config: Option<TlsConfig>,
     pub(crate) opening_headers: Option<HeaderMap>,
     transport_type: TransportType,
+    max_polling_response_bytes: usize,
     pub(crate) auth: Option<serde_json::Value>,
     pub(crate) confirmation_timeout: Option<Duration>,
     pub(crate) reconnect: bool,
@@ -88,6 +89,7 @@ impl ClientBuilder {
             tls_config: None,
             opening_headers: None,
             transport_type: TransportType::Any,
+            max_polling_response_bytes: rust_engineio::DEFAULT_MAX_POLLING_RESPONSE_BYTES,
             auth: None,
             confirmation_timeout: None,
             reconnect: true,
@@ -402,6 +404,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         self
     }
 
+    /// 设置单个 Engine.IO polling GET 响应体的字节上限，包括握手、回退和重连。
+    ///
+    /// 默认 64 MiB，是本地限制而不是 Engine.IO 的协议默认值。可按正常业务报文大小调整；
+    /// 等于上限可读，`0` 只接受空响应体。不影响 POST 或 WebSocket。
+    pub fn max_polling_response_bytes(mut self, max_bytes: usize) -> Self {
+        self.max_polling_response_bytes = max_bytes;
+        self
+    }
+
     /// Controls automatic reconnect after a transport failure. Defaults to `true`.
     /// This is independent of [`Self::reconnect_on_disconnect`].
     pub fn reconnect(mut self, reconnect: bool) -> Self {
@@ -485,7 +496,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             url.set_path("/socket.io/");
         }
 
-        let mut builder = EngineIoClientBuilder::new(url);
+        let mut builder = EngineIoClientBuilder::new(url)
+            .max_polling_response_bytes(self.max_polling_response_bytes);
 
         if let Some(tls_config) = &self.tls_config {
             builder = builder.tls_config(tls_config.to_owned());

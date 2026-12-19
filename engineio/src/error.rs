@@ -34,6 +34,9 @@ pub enum Error {
     WebsocketError(#[from] TungsteniteError),
     #[error("Network request returned with status code: {0}")]
     IncompleteHttp(u16),
+    /// 单个 polling GET 响应体超出客户端配置的字节上限。
+    #[error("Polling GET response exceeded the limit of {limit} bytes")]
+    PollingResponseTooLarge { limit: usize },
     #[error("Got illegal handshake response: {0}")]
     InvalidHandshake(String),
     #[error("Called an action before the connection was established")]
