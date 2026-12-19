@@ -10,7 +10,7 @@ Add the tagged Git dependency for this fork and the example’s direct dependenc
 
 ```toml
 [dependencies]
-rust_engineio = { git = "https://github.com/shenjackyuanjie/rust-socketio.git", tag = "v0.9.0" }
+rust_engineio = { git = "https://github.com/shenjackyuanjie/rust-socketio.git", tag = "v0.9.1" }
 bytes = "1"
 url = "2"
 ```
@@ -73,7 +73,7 @@ It is enabled by default. For a blocking-only build, disable default features an
 for example:
 
 ```toml
-rust_engineio = { git = "https://github.com/shenjackyuanjie/rust-socketio.git", tag = "v0.9.0", default-features = false, features = ["native-tls"] }
+rust_engineio = { git = "https://github.com/shenjackyuanjie/rust-socketio.git", tag = "v0.9.1", default-features = false, features = ["native-tls"] }
 ```
 The async version implements the same features mentioned above.
 The asynchronous version has a similar API, just with async functions. Currently the futures

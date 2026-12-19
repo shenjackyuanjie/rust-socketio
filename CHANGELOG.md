@@ -12,6 +12,7 @@ The format is based on [Keep a Changelog], and this project adheres to
 ## Overview
 
 * [unreleased](#unreleased)
+* [`0.9.1`](#091) - _2026.12.19_
 * [`0.9.0`](#090) - _2026.12.18_
 * [`0.8.1`](#081) - _2026.12.14_
 * [`0.8.0`](#080) - _2026.12.14_
@@ -39,6 +40,10 @@ The format is based on [Keep a Changelog], and this project adheres to
 * [`0.1.0`](#010) – _2021.01.05_
 
 ## Unreleased
+
+## <a name="091">[0.9.1] - _Binary attachment uploads and transport reliability_ </a>
+
+_2026.12.19_
 
 ### Added
 

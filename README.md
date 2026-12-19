@@ -16,7 +16,7 @@ Add the tagged Git dependency for this fork to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-rust_socketio = { git = "https://github.com/shenjackyuanjie/rust-socketio.git", tag = "v0.9.0" }
+rust_socketio = { git = "https://github.com/shenjackyuanjie/rust-socketio.git", tag = "v0.9.1" }
 serde_json = "1"
 ```
 
@@ -130,7 +130,7 @@ in the `asynchronous` module. In order to enable the support, you need to enable
 feature flag:
 ```toml
 [dependencies]
-rust_socketio = { git = "https://github.com/shenjackyuanjie/rust-socketio.git", tag = "v0.9.0", features = ["async"] }
+rust_socketio = { git = "https://github.com/shenjackyuanjie/rust-socketio.git", tag = "v0.9.1", features = ["async"] }
 futures-util = "0.3"
 serde_json = "1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
