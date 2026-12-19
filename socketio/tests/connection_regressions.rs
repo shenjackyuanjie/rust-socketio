@@ -382,6 +382,71 @@ mod asynchronous {
     }
 
     #[tokio::test]
+    async fn upload_arguments_keep_one_binary_frame_and_deliver_ack_once() {
+        let (listener, address) = listener().await;
+        // 用一块正常文件数据验证元数据前后顺序和原生二进制帧，不测试内容哈希。
+        let bytes = bytes::Bytes::from(vec![0x2a; 512 * 1024]);
+        let expected = bytes.clone();
+        let peer = tokio::spawn(async move {
+            let mut peer = handshake(listener).await;
+            let header = recv(&mut peer).await.into_text().unwrap();
+            let (id, args) = header
+                .strip_prefix("451-")
+                .unwrap()
+                .split_once('[')
+                .unwrap();
+            assert!(id.parse::<u32>().is_ok());
+            let args: serde_json::Value = serde_json::from_str(&format!("[{args}")).unwrap();
+            assert_eq!(
+                args,
+                json!([
+                    "uploadFile", "file-metadata", 524_288, {"_placeholder": true, "num": 0}, "chunk-metadata",
+                ])
+            );
+            assert_eq!(recv(&mut peer).await, Message::binary(expected));
+            let ack = format!("43{id}[true]");
+            send(&mut peer, &ack).await;
+            send(&mut peer, &ack).await;
+            send(&mut peer, r#"42["finished"]"#).await;
+            assert_eq!(recv(&mut peer).await, Message::text("41"));
+        });
+
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let done = tx.clone();
+        let client = ClientBuilder::new(address)
+            .transport_type(TransportType::Websocket)
+            .reconnect(false)
+            .on("finished", move |_, _| {
+                done.send(None).unwrap();
+                async {}.boxed()
+            })
+            .connect_confirmed(WAIT)
+            .await
+            .unwrap();
+        client
+            .emit_with_binary_attachment_and_ack(
+                "uploadFile",
+                vec![json!("file-metadata"), json!(524_288)],
+                bytes,
+                vec![json!("chunk-metadata")],
+                WAIT,
+                move |payload, _| {
+                    tx.send(Some(payload)).unwrap();
+                    async {}.boxed()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            timeout(WAIT, rx.recv()).await.unwrap(),
+            Some(Some(Payload::Text(vec![json!([true])]))),
+        );
+        assert_eq!(timeout(WAIT, rx.recv()).await.unwrap(), Some(None));
+        client.disconnect().await.unwrap();
+        peer.await.unwrap();
+    }
+
+    #[tokio::test]
     async fn mixed_binary_events_and_acks_keep_argument_order_and_deliver_once() {
         let (listener, address) = listener().await;
         let (received, mut reports) = mpsc::unbounded_channel();

@@ -8,9 +8,11 @@ use std::{
 };
 
 use backoff::{ExponentialBackoffBuilder, backoff::Backoff};
+use bytes::Bytes;
 use futures_util::{Stream, StreamExt, future::BoxFuture, stream};
 use log::{error, trace};
 use rust_engineio::header::{HeaderMap, HeaderValue};
+use serde_json::Value;
 use tokio::{
     runtime::Handle,
     sync::{Notify, OwnedRwLockReadGuard, RwLock, oneshot, watch},
@@ -596,7 +598,56 @@ impl Client {
         let id = crate::ack::next_ack_id(&self.next_ack_id);
         let socket_packet =
             Packet::new_from_payload(data.into(), event.into(), &self.nsp, Some(id))?;
+        self.send_with_ack(socket_packet, id, timeout, callback)
+            .await
+    }
 
+    /// Sends an event with exactly one top-level binary attachment and requests an ACK.
+    ///
+    /// The server receives `before`, the attachment, then `after` as successive arguments.
+    /// For example, `uploadFile(file_hash, offset, bytes, chunk_hash, callback)` has two
+    /// JSON arguments in `before` and one in `after`. JSON arguments must not contain
+    /// reserved Socket.IO attachment placeholders. The caller chooses the chunk size
+    /// according to the application protocol; this method does not split or retry it.
+    ///
+    /// The frame write, callback, timeout and cancellation semantics are the same as
+    /// [`Self::emit_with_ack`]. An absent ACK does not establish whether the event ran.
+    pub async fn emit_with_binary_attachment_and_ack<F, E>(
+        &self,
+        event: E,
+        before: Vec<Value>,
+        attachment: impl Into<Bytes>,
+        after: Vec<Value>,
+        timeout: Duration,
+        callback: F,
+    ) -> Result<()>
+    where
+        F: FnMut(Payload, Client) -> BoxFuture<'static, ()> + 'static + Send + Sync,
+        E: Into<Event>,
+    {
+        let id = crate::ack::next_ack_id(&self.next_ack_id);
+        let socket_packet = Packet::binary_event_with_args(
+            event.into(),
+            &self.nsp,
+            Some(id),
+            before,
+            attachment.into(),
+            after,
+        )?;
+        self.send_with_ack(socket_packet, id, timeout, callback)
+            .await
+    }
+
+    async fn send_with_ack<F>(
+        &self,
+        socket_packet: Packet,
+        id: i32,
+        timeout: Duration,
+        callback: F,
+    ) -> Result<()>
+    where
+        F: FnMut(Payload, Client) -> BoxFuture<'static, ()> + 'static + Send + Sync,
+    {
         let mut guard = CancelAckOnDrop {
             cancelled: Arc::default(),
             changed: &self.outstanding_acks.changed,

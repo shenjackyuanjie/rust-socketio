@@ -2,6 +2,7 @@ use crate::error::{Error, Result};
 use crate::{Event, Payload};
 use bytes::Bytes;
 use serde::de::IgnoredAny;
+use serde_json::{Value, json};
 
 use std::convert::TryFrom;
 use std::fmt::Write;
@@ -105,19 +106,9 @@ impl Packet {
         id: Option<i32>,
     ) -> Result<Packet> {
         match payload {
-            Payload::Binary(bin_data) => Ok(Packet::new(
-                // 带 id 的二进制请求仍然是 BinaryEvent：BinaryAck 是"回给对端 ack 的
-                // 响应"，用在这里会让服务端找不到对应的 event。
-                PacketId::BinaryEvent,
-                nsp.to_owned(),
-                Some(
-                    serde_json::json!([String::from(event), {"_placeholder": true, "num": 0}])
-                        .to_string(),
-                ),
-                id,
-                1,
-                Some(vec![bin_data]),
-            )),
+            Payload::Binary(bin_data) => {
+                Self::binary_event_with_args(event, nsp, id, vec![], bin_data, vec![])
+            }
             Payload::Text(mut data) => {
                 let mut payload_args = vec![serde_json::Value::String(event.to_string())];
                 payload_args.append(&mut data);
@@ -135,6 +126,49 @@ impl Packet {
                 ))
             }
         }
+    }
+
+    pub(super) fn binary_event_with_args(
+        event: Event,
+        nsp: &str,
+        id: Option<i32>,
+        before: Vec<Value>,
+        attachment: Bytes,
+        after: Vec<Value>,
+    ) -> Result<Packet> {
+        // Socket.IO 会递归解析保留占位对象；由这里生成唯一的占位。
+        if before
+            .iter()
+            .chain(&after)
+            .any(contains_attachment_placeholder)
+        {
+            return Err(Error::InvalidPacket());
+        }
+        let mut args = Vec::with_capacity(before.len() + after.len() + 2);
+        args.push(Value::String(String::from(event)));
+        args.extend(before);
+        args.push(json!({"_placeholder": true, "num": 0}));
+        args.extend(after);
+        // 带 id 的出站事件仍是 BinaryEvent；BinaryAck 是对入站请求的响应。
+        Ok(Packet::new(
+            PacketId::BinaryEvent,
+            nsp.to_owned(),
+            Some(Value::Array(args).to_string()),
+            id,
+            1,
+            Some(vec![attachment]),
+        ))
+    }
+}
+
+fn contains_attachment_placeholder(value: &Value) -> bool {
+    match value {
+        Value::Array(items) => items.iter().any(contains_attachment_placeholder),
+        Value::Object(fields) => {
+            fields.get("_placeholder").and_then(Value::as_bool) == Some(true)
+                || fields.values().any(contains_attachment_placeholder)
+        }
+        _ => false,
     }
 }
 
