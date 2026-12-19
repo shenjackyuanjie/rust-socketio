@@ -83,6 +83,7 @@ mod callback;
 pub mod client;
 /// Generic header map
 pub mod header;
+mod heartbeat;
 pub mod packet;
 mod socket;
 pub mod transport;

@@ -13,7 +13,7 @@ use tokio::{
 use super::callback::OptionalCallback;
 use crate::{
     Error, Packet, PacketId, asynchronous::transport::AsyncTransportType, error::Result,
-    packet::HandshakePacket,
+    heartbeat::HeartbeatTimeout, packet::HandshakePacket,
 };
 
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
@@ -36,7 +36,7 @@ pub struct Socket {
     connection_data: Arc<HandshakePacket>,
     /// 握手响应里同批到达的其它包，先于新数据交给上层；只交付一次。
     pending: Arc<Mutex<Option<Vec<Packet>>>>,
-    max_ping_timeout: u64,
+    heartbeat_timeout: HeartbeatTimeout,
     // Bellow are the fields that are only used when the async-callbacks feature is enabled.
     #[cfg(feature = "async-callbacks")]
     on_close: OptionalCallback<()>,
@@ -61,7 +61,8 @@ impl Socket {
         #[cfg(feature = "async-callbacks")] on_open: OptionalCallback<()>,
         #[cfg(feature = "async-callbacks")] on_packet: OptionalCallback<Packet>,
     ) -> Self {
-        let max_ping_timeout = handshake.ping_interval + handshake.ping_timeout;
+        let heartbeat_timeout =
+            HeartbeatTimeout::new(handshake.ping_interval, handshake.ping_timeout);
 
         Socket {
             handle: Handle::current(),
@@ -72,7 +73,7 @@ impl Socket {
             last_pong: Arc::new(Mutex::new(Instant::now())),
             connection_data: Arc::new(handshake),
             pending: Arc::new(Mutex::new(Some(pending))),
-            max_ping_timeout,
+            heartbeat_timeout,
             #[cfg(feature = "async-callbacks")]
             on_close,
             #[cfg(feature = "async-callbacks")]
@@ -297,17 +298,13 @@ impl Socket {
         *self.last_ping.lock().await = Instant::now();
     }
 
-    /// Returns the time in milliseconds that is left until a new ping must be received.
+    /// Returns the time left until a new ping must be received.
     /// This is used to detect whether we have been disconnected from the server.
     /// See https://socket.io/docs/v4/how-it-works/#disconnection-detection
-    async fn time_to_next_ping(&self) -> u64 {
-        match Instant::now().checked_duration_since(*self.last_ping.lock().await) {
-            Some(since_last_ping) => {
-                let since_last_ping = since_last_ping.as_millis() as u64;
-                self.max_ping_timeout.saturating_sub(since_last_ping)
-            }
-            None => 0,
-        }
+    async fn time_to_next_ping(&self) -> Duration {
+        let last_ping = self.last_ping.lock().await;
+        self.heartbeat_timeout
+            .remaining(Instant::now().into_std(), last_ping.into_std())
     }
 
     #[cfg(feature = "async-callbacks")]
@@ -352,7 +349,7 @@ impl Socket {
                     biased;
                     _ = self.closed() => return None,
                     next = async {
-                        timeout(Duration::from_millis(self.time_to_next_ping().await), stream.next()).await
+                        timeout(self.time_to_next_ping().await, stream.next()).await
                     } => next,
                 };
                 match next {

@@ -2,6 +2,7 @@ use crate::callback::OptionalCallback;
 use crate::transport::TransportType;
 
 use crate::error::{Error, Result};
+use crate::heartbeat::HeartbeatTimeout;
 use crate::packet::{HandshakePacket, Packet, PacketId};
 use bytes::Bytes;
 use std::sync::RwLock;
@@ -28,7 +29,7 @@ pub struct Socket {
     connection_data: Arc<HandshakePacket>,
     /// Since we get packets in payloads it's possible to have a state where only some of the packets have been consumed.
     remaining_packets: Arc<RwLock<Option<std::vec::IntoIter<Packet>>>>,
-    max_ping_timeout: u64,
+    heartbeat_timeout: HeartbeatTimeout,
 }
 
 impl Socket {
@@ -43,7 +44,8 @@ impl Socket {
         on_open: OptionalCallback<()>,
         on_packet: OptionalCallback<Packet>,
     ) -> Self {
-        let max_ping_timeout = handshake.ping_interval + handshake.ping_timeout;
+        let heartbeat_timeout =
+            HeartbeatTimeout::new(handshake.ping_interval, handshake.ping_timeout);
 
         Socket {
             on_close,
@@ -57,7 +59,7 @@ impl Socket {
             last_pong: Arc::new(Mutex::new(Instant::now())),
             connection_data: Arc::new(handshake),
             remaining_packets: Arc::new(RwLock::new(Some(pending.into_iter()))),
-            max_ping_timeout,
+            heartbeat_timeout,
         }
     }
 
@@ -182,7 +184,7 @@ impl Socket {
                 // Iterator has run out of packets, get a new payload.
                 // Make sure that payload is received within time_to_next_ping, as otherwise the heart
                 // stopped beating and we disconnect.
-                let mut timeout = Duration::from_millis(self.time_to_next_ping()?);
+                let mut timeout = self.time_to_next_ping()?;
                 if let Some(deadline) = deadline {
                     timeout = timeout.min(Self::remaining(deadline)?);
                 }
@@ -241,17 +243,12 @@ impl Socket {
         Ok(())
     }
 
-    /// Returns the time in milliseconds that is left until a new ping must be received.
+    /// Returns the time left until a new ping must be received.
     /// This is used to detect whether we have been disconnected from the server.
     /// See https://socket.io/docs/v4/how-it-works/#disconnection-detection
-    fn time_to_next_ping(&self) -> Result<u64> {
-        match Instant::now().checked_duration_since(*self.last_ping.lock()?) {
-            Some(since_last_ping) => {
-                let since_last_ping = since_last_ping.as_millis() as u64;
-                Ok(self.max_ping_timeout.saturating_sub(since_last_ping))
-            }
-            None => Ok(0),
-        }
+    fn time_to_next_ping(&self) -> Result<Duration> {
+        let last_ping = self.last_ping.lock()?;
+        Ok(self.heartbeat_timeout.remaining(Instant::now(), *last_ping))
     }
 
     pub(crate) fn handle_packet(&self, packet: Packet) {

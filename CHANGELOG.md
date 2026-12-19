@@ -46,6 +46,7 @@ The format is based on [Keep a Changelog], and this project adheres to
 
 ### Fixed
 
+- 同步和异步 Engine.IO 统一计算心跳期限，保留正常协商的 `pingInterval + pingTimeout`，并避免计时溢出或期限超出运行时的可表示范围。
 - 同步和异步 Engine.IO polling GET 在读取响应体前检查 HTTP 状态：非 2xx 响应返回保留状态码的 `Error::IncompleteHttp`，成功响应仍读取完整响应体后解包。
 - 同步 Engine.IO 读到传输终止错误后不再重复返回错误；迭代结束且只通知一次关闭。调用方自己的读取期限不关闭连接。
 - Docker 测试夹具在宿主机上仅发布到 IPv4 回环地址；容器间使用各自的内部测试网络。
