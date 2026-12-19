@@ -6,23 +6,28 @@ on:
 
 name: generate coverage
 
+permissions:
+  contents: read
+
 jobs:
   check:
     name: Setup Rust project
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - name: Setup rust environment
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
       - name: Install cargo-llvm-cov
-        uses: taiki-e/install-action@cargo-llvm-cov
+        uses: taiki-e/install-action@23557c57f46482e50a1fa6724cd4a31a2d58ed15 # cargo-llvm-cov
 
       - name: Setup docker
         id: buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
 
       - name: Generate keys
         run: make keys
@@ -32,7 +37,7 @@ jobs:
           cd ci && docker build -t test_suite:latest .
           docker run -d --name test_suite -p 127.0.0.1:4200:4200 -p 127.0.0.1:4201:4201 -p 127.0.0.1:4202:4202 -p 127.0.0.1:4203:4203 -p 127.0.0.1:4204:4204 -p 127.0.0.1:4205:4205 -p 127.0.0.1:4206:4206 test_suite:latest
 
-      - uses: actions/cache@v4
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
             ~/.cargo/bin/
@@ -45,7 +50,8 @@ jobs:
         run: cargo llvm-cov --all-features --workspace --lcov --output-path lcov.info
 
       - name: Upload to codecov.io
-        uses: codecov/codecov-action@v4
+        if: github.event_name == 'push'
+        uses: codecov/codecov-action@b9fd7d16f6d7d1b5d2bec1a2887e65ceed900238 # v4
         with:
           token: ${{secrets.CODECOV_TOKEN}}
           files: lcov.info
@@ -57,7 +63,7 @@ jobs:
         run: docker logs test_suite > my_logs.txt 2>&1
 
       - name: Upload docker logs
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: docker logs
