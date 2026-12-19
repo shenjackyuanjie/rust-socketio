@@ -44,6 +44,10 @@ The format is based on [Keep a Changelog], and this project adheres to
 
 - 异步 `Client::emit_with_binary_attachment_and_ack` 支持一个顶层原生二进制附件，前后可带普通 JSON 参数，并沿用既有 ACK、写入期限和断链清理。适用于参数顺序为 `uploadFile(fileHash, offset, Buffer, chunkHash, callback)` 的分块上传；不自动拆块或重试，原有发送 API 与回执形状不变。
 
+### Fixed
+
+- Docker 测试夹具在宿主机上仅发布到 IPv4 回环地址；容器间使用各自的内部测试网络。
+
 ## <a name="090">[0.9.0] - _Namespace confirmation and bidirectional acknowledgements_ </a>
 
 _2026.12.18_

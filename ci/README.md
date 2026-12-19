@@ -75,10 +75,11 @@ when building a Linux image from a Windows checkout:
 docker build -t test_suite:latest ci
 ```
 
-Then you can run the container and forward all the needed ports with the following command:
+Run the container with host ports restricted to IPv4 loopback: the fixtures are for local tests, not network access.
+The dev container uses its private service network for inter-container connections.
 
 ```
-docker run -d --name test_suite -p 4200:4200 -p 4201:4201 -p 4202:4202 -p 4203:4203 -p 4204:4204 -p 4205:4205 -p 4206:4206 test_suite:latest
+docker run -d --name test_suite -p 127.0.0.1:4200:4200 -p 127.0.0.1:4201:4201 -p 127.0.0.1:4202:4202 -p 127.0.0.1:4203:4203 -p 127.0.0.1:4204:4204 -p 127.0.0.1:4205:4205 -p 127.0.0.1:4206:4206 test_suite:latest
 ```
 
 The Docker container starts the seven servers in the background. Remove the container when finished with

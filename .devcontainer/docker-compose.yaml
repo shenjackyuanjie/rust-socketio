@@ -5,7 +5,7 @@ services:
             context: ../ci
         command: [ "node", "/test/engine-io-secure.js" ]
         ports:
-            - "4202:4202"
+            - "127.0.0.1:4202:4202"
         environment:
             - "DEBUG=*"
     node-engine-io:
@@ -13,7 +13,7 @@ services:
             context: ../ci
         command: [ "node", "/test/engine-io.js" ]
         ports:
-            - "4201:4201"
+            - "127.0.0.1:4201:4201"
         environment:
             - "DEBUG=*"
     node-engine-io-polling:
@@ -21,7 +21,7 @@ services:
             context: ../ci
         command: [ "node", "/test/engine-io-polling.js" ]
         ports:
-            - "4203:4203"
+            - "127.0.0.1:4203:4203"
         environment:
             - "DEBUG=*"
     node-socket-io:
@@ -29,7 +29,7 @@ services:
             context: ../ci
         command: [ "node", "/test/socket-io.js" ]
         ports:
-            - "4200:4200"
+            - "127.0.0.1:4200:4200"
         environment:
             - "DEBUG=*"
     node-socket-io-auth:
@@ -37,7 +37,7 @@ services:
             context: ../ci
         command: [ "node", "/test/socket-io-auth.js" ]
         ports:
-            - "4204:4204"
+            - "127.0.0.1:4204:4204"
         environment:
             - "DEBUG=*"
     node-socket-restart:
@@ -45,7 +45,7 @@ services:
             context: ../ci
         command: [ "node", "/test/socket-io-restart.js" ]
         ports:
-            - "4205:4205"
+            - "127.0.0.1:4205:4205"
         environment:
             - "DEBUG=*"
     node-socket-restart-url-auth:
@@ -53,7 +53,7 @@ services:
             context: ../ci
         command: [ "node", "/test/socket-io-restart-url-auth.js" ]
         ports:
-            - "4206:4206"
+            - "127.0.0.1:4206:4206"
         environment:
             - "DEBUG=*"
     rust-client:
