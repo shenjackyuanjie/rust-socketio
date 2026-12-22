@@ -13,6 +13,7 @@ use tokio::sync::RwLock;
 use tokio_tungstenite::Connector;
 use tokio_tungstenite::connect_async_tls_with_config;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use url::Url;
 
 use super::websocket_general::AsyncWebsocketGeneralTransport;
@@ -36,6 +37,15 @@ impl WebsocketSecureTransport {
         tls_config: Option<TlsConfig>,
         headers: Option<HeaderMap>,
     ) -> Result<Self> {
+        Self::new_with_config(base_url, tls_config, headers, None).await
+    }
+
+    pub(crate) async fn new_with_config(
+        base_url: Url,
+        tls_config: Option<TlsConfig>,
+        headers: Option<HeaderMap>,
+        config: Option<WebSocketConfig>,
+    ) -> Result<Self> {
         let mut url = base_url;
         url.query_pairs_mut().append_pair("transport", "websocket");
         url.set_scheme("wss").unwrap();
@@ -57,7 +67,7 @@ impl WebsocketSecureTransport {
             crate::DEFAULT_CONNECT_TIMEOUT,
             connect_async_tls_with_config(
                 req,
-                None,
+                config,
                 /*disable_nagle=*/ false,
                 #[cfg(all(feature = "_native-tls", not(feature = "_rustls-tls")))]
                 tls_config.map(Connector::NativeTls),

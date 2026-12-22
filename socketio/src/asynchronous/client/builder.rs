@@ -31,6 +31,7 @@ pub struct ClientBuilder {
     pub(crate) opening_headers: Option<HeaderMap>,
     transport_type: TransportType,
     max_polling_response_bytes: usize,
+    max_websocket_receive_bytes: Option<usize>,
     pub(crate) auth: Option<serde_json::Value>,
     pub(crate) confirmation_timeout: Option<Duration>,
     pub(crate) reconnect: bool,
@@ -90,6 +91,7 @@ impl ClientBuilder {
             opening_headers: None,
             transport_type: TransportType::Any,
             max_polling_response_bytes: rust_engineio::DEFAULT_MAX_POLLING_RESPONSE_BYTES,
+            max_websocket_receive_bytes: None,
             auth: None,
             confirmation_timeout: None,
             reconnect: true,
@@ -413,6 +415,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         self
     }
 
+    /// 设置异步 WebSocket 单帧和完整消息各自的接收字节上限（含协议封包）。
+    ///
+    /// 等于上限可读，`0` 只允许空负载。未设置时保留 tungstenite 默认配置。
+    /// 直接 WebSocket 连接、polling 升级和重连均使用此设置；不影响 polling 本身或发送。
+    pub fn max_websocket_receive_bytes(mut self, max_bytes: usize) -> Self {
+        self.max_websocket_receive_bytes = Some(max_bytes);
+        self
+    }
+
     /// Controls automatic reconnect after a transport failure. Defaults to `true`.
     /// This is independent of [`Self::reconnect_on_disconnect`].
     pub fn reconnect(mut self, reconnect: bool) -> Self {
@@ -499,6 +510,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let mut builder = EngineIoClientBuilder::new(url)
             .max_polling_response_bytes(self.max_polling_response_bytes);
 
+        if let Some(max_bytes) = self.max_websocket_receive_bytes {
+            builder = builder.max_websocket_receive_bytes(max_bytes);
+        }
         if let Some(tls_config) = &self.tls_config {
             builder = builder.tls_config(tls_config.to_owned());
         }

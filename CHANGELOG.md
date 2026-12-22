@@ -41,6 +41,10 @@ The format is based on [Keep a Changelog], and this project adheres to
 
 ## Unreleased
 
+### Added
+
+- 异步 Engine.IO 和 Socket.IO 的 `ClientBuilder::max_websocket_receive_bytes` 可显式限制 WebSocket 单帧和完整消息的接收字节数，适用于 `ws://` 和 `wss://`。未设置时保留当前默认行为，不影响同步客户端或 polling。
+
 ## <a name="091">[0.9.1] - _Binary attachment uploads and transport reliability_ </a>
 
 _2026.12.19_

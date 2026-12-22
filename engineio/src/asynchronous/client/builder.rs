@@ -12,6 +12,7 @@ use crate::{
 };
 use bytes::Bytes;
 use futures_util::{StreamExt, future::BoxFuture};
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use url::Url;
 
 use super::Client;
@@ -22,6 +23,7 @@ pub struct ClientBuilder {
     tls_config: Option<TlsConfig>,
     headers: Option<HeaderMap>,
     max_polling_response_bytes: usize,
+    max_websocket_receive_bytes: Option<usize>,
     handshake: Option<HandshakePacket>,
     /// 握手响应里同批到达的其它包，交给 Socket 先消费。
     pending: Vec<Packet>,
@@ -47,6 +49,7 @@ impl ClientBuilder {
             headers: None,
             tls_config: None,
             max_polling_response_bytes: crate::DEFAULT_MAX_POLLING_RESPONSE_BYTES,
+            max_websocket_receive_bytes: None,
             handshake: None,
             pending: Vec::new(),
             on_close: OptionalCallback::default(),
@@ -75,6 +78,15 @@ impl ClientBuilder {
     /// 等于上限可读，`0` 只接受空响应体。不影响 POST 或 WebSocket。
     pub fn max_polling_response_bytes(mut self, max_bytes: usize) -> Self {
         self.max_polling_response_bytes = max_bytes;
+        self
+    }
+
+    /// 设置异步 WebSocket 单帧和完整消息各自的接收字节上限（含 Engine.IO 或 Socket.IO 封包）。
+    ///
+    /// 等于上限可读，`0` 只允许空负载。未设置时保留 tungstenite 默认配置；
+    /// 直接 WebSocket 连接与 polling 升级均生效，不影响 polling 本身或发送。
+    pub fn max_websocket_receive_bytes(mut self, max_bytes: usize) -> Self {
+        self.max_websocket_receive_bytes = Some(max_bytes);
         self
     }
 
@@ -242,10 +254,16 @@ impl ClientBuilder {
         } else {
             None
         };
+        let config = self.max_websocket_receive_bytes.map(|max_bytes| {
+            WebSocketConfig::default()
+                .max_frame_size(Some(max_bytes))
+                .max_message_size(Some(max_bytes))
+        });
 
         match self.url.scheme() {
             "http" | "ws" => {
-                let mut transport = WebsocketTransport::new(self.url.clone(), headers).await?;
+                let mut transport =
+                    WebsocketTransport::new_with_config(self.url.clone(), headers, config).await?;
 
                 if self.handshake.is_some() {
                     transport.upgrade().await?;
@@ -266,10 +284,11 @@ impl ClientBuilder {
                 )))
             }
             "https" | "wss" => {
-                let mut transport = WebsocketSecureTransport::new(
+                let mut transport = WebsocketSecureTransport::new_with_config(
                     self.url.clone(),
                     self.tls_config.clone(),
                     headers,
+                    config,
                 )
                 .await?;
 

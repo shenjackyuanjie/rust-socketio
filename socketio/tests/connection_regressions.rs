@@ -322,6 +322,71 @@ mod asynchronous {
         io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
         sync::oneshot,
     };
+    use tokio_tungstenite::tungstenite::protocol::frame::{
+        FrameHeader,
+        coding::{Data, OpCode},
+    };
+
+    #[tokio::test]
+    async fn async_websocket_receive_limit_accepts_boundary_ack_and_rejects_larger_frame() {
+        const LIMIT: usize = 4096;
+        let (listener, address) = listener().await;
+        let (error_tx, mut errors) = mpsc::unbounded_channel();
+        let dial = tokio::spawn(
+            ClientBuilder::new(address)
+                .transport_type(TransportType::Websocket)
+                .max_websocket_receive_bytes(LIMIT)
+                .reconnect(false)
+                .on(Event::Error, move |payload, _| {
+                    let _ = error_tx.send(payload);
+                    async {}.boxed()
+                })
+                .connect_confirmed(WAIT),
+        );
+        let mut peer = handshake(listener).await;
+        let client = timeout(WAIT, dial).await.unwrap().unwrap().unwrap();
+        let (ack_tx, mut acks) = mpsc::unbounded_channel();
+        client
+            .emit_with_ack("request", json!(null), WAIT, move |payload, _| {
+                ack_tx.send(payload).unwrap();
+                async {}.boxed()
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            recv(&mut peer).await,
+            Message::text(r#"420["request",null]"#)
+        );
+
+        let data = "x".repeat(LIMIT - r#"430[""]"#.len());
+        let at_limit = format!(r#"430["{data}"]"#);
+        assert_eq!(at_limit.len(), LIMIT);
+        // Tungstenite 将一条 Message::Text 写入一个完整的文本帧。
+        send(&mut peer, &at_limit).await;
+        let ack = timeout(WAIT, acks.recv()).await.unwrap().unwrap();
+        assert!(
+            matches!(ack, Payload::Text(values) if values == [json!([data])]),
+            "应收到完整的边界 ACK"
+        );
+
+        // 只发超限帧的头部，确认单帧上限在读取负载之前生效，
+        // 避免只有完整消息上限也能通过这条回归。
+        let oversized = LIMIT + 1;
+        let mut header = Vec::new();
+        FrameHeader {
+            is_final: true,
+            opcode: OpCode::Data(Data::Text),
+            ..FrameHeader::default()
+        }
+        .format(oversized as u64, &mut header)
+        .unwrap();
+        timeout(WAIT, peer.get_mut().write_all(&header))
+            .await
+            .unwrap()
+            .unwrap();
+        let error = timeout(WAIT, errors.recv()).await.unwrap().unwrap();
+        assert_eq!(error, Payload::from("EngineIO Error"));
+    }
 
     #[tokio::test]
     async fn async_confirmation_reports_rejection_instead_of_returning_a_client() {

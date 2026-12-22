@@ -11,8 +11,9 @@ use futures_util::Stream;
 use futures_util::stream::StreamExt;
 use http::HeaderMap;
 use tokio::sync::RwLock;
-use tokio_tungstenite::connect_async;
+use tokio_tungstenite::connect_async_with_config;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use url::Url;
 
 use super::websocket_general::AsyncWebsocketGeneralTransport;
@@ -29,6 +30,14 @@ pub struct WebsocketTransport {
 impl WebsocketTransport {
     /// Creates a new instance over a request that might hold additional headers and an URL.
     pub async fn new(base_url: Url, headers: Option<HeaderMap>) -> Result<Self> {
+        Self::new_with_config(base_url, headers, None).await
+    }
+
+    pub(crate) async fn new_with_config(
+        base_url: Url,
+        headers: Option<HeaderMap>,
+        config: Option<WebSocketConfig>,
+    ) -> Result<Self> {
         let mut url = base_url;
         url.query_pairs_mut().append_pair("transport", "websocket");
         url.set_scheme("ws").unwrap();
@@ -39,10 +48,12 @@ impl WebsocketTransport {
             req.headers_mut().extend(map);
         }
 
-        let (ws_stream, _) =
-            tokio::time::timeout(crate::DEFAULT_CONNECT_TIMEOUT, connect_async(req))
-                .await
-                .map_err(|_| Error::OpenTimeout())??;
+        let (ws_stream, _) = tokio::time::timeout(
+            crate::DEFAULT_CONNECT_TIMEOUT,
+            connect_async_with_config(req, config, /*disable_nagle=*/ false),
+        )
+        .await
+        .map_err(|_| Error::OpenTimeout())??;
         let (sen, rec) = ws_stream.split();
 
         let inner = AsyncWebsocketGeneralTransport::new(sen, rec).await;
