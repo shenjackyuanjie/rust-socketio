@@ -234,10 +234,7 @@ impl ClientBuilder {
     /// ```
     pub fn on_reconnect<F>(mut self, callback: F) -> Self
     where
-        F: for<'a> std::ops::FnMut() -> BoxFuture<'static, ReconnectSettings>
-            + 'static
-            + Send
-            + Sync,
+        F: std::ops::FnMut() -> BoxFuture<'static, ReconnectSettings> + 'static + Send + Sync,
     {
         self.on_reconnect = Some(Callback::<DynAsyncReconnectSettingsCallback>::new(callback));
         self
@@ -267,7 +264,7 @@ impl ClientBuilder {
     /// ```
     pub fn on_any<F>(mut self, callback: F) -> Self
     where
-        F: for<'a> FnMut(Event, Payload, Client) -> BoxFuture<'static, ()> + 'static + Send + Sync,
+        F: FnMut(Event, Payload, Client) -> BoxFuture<'static, ()> + 'static + Send + Sync,
     {
         self.on_any = Some(Callback::<DynAsyncAnyCallback>::new(callback));
         self

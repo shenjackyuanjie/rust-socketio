@@ -588,10 +588,7 @@ impl Client {
         callback: F,
     ) -> Result<()>
     where
-        F: for<'a> std::ops::FnMut(Payload, Client) -> BoxFuture<'static, ()>
-            + 'static
-            + Send
-            + Sync,
+        F: std::ops::FnMut(Payload, Client) -> BoxFuture<'static, ()> + 'static + Send + Sync,
         E: Into<Event>,
         D: Into<Payload>,
     {
@@ -713,12 +710,12 @@ impl Client {
                     lease.send_if(packet, || !reply.is_closed() && !*stop.borrow()).await
                 } => sent,
             };
-            if sent.is_err() {
-                if let (Some(acks), Some(id)) = (registry, id) {
-                    let removed = crate::ack::take(&mut *acks.entries.write().await, id);
-                    acks.changed.notify_one();
-                    drop(removed);
-                }
+            if sent.is_err()
+                && let (Some(acks), Some(id)) = (registry, id)
+            {
+                let removed = crate::ack::take(&mut *acks.entries.write().await, id);
+                acks.changed.notify_one();
+                drop(removed);
             }
             let _ = reply.send(sent);
             drop(lease);
@@ -777,10 +774,11 @@ impl Client {
             _ => socket_packet.data.clone().map(Payload::from),
         };
         // Binary reconstruction can be expensive: recheck cancellation before delivery.
-        if let Some(payload) = payload {
-            if !self.is_stopping() && !ack.cancelled.load(Ordering::Acquire) {
-                ack.callback.deref_mut()(payload, self.clone()).await;
-            }
+        if let Some(payload) = payload
+            && !self.is_stopping()
+            && !ack.cancelled.load(Ordering::Acquire)
+        {
+            ack.callback.deref_mut()(payload, self.clone()).await;
         }
         Ok(())
     }
@@ -842,10 +840,10 @@ impl Client {
                         .await?;
                     // 命名空间已经被服务端断开：结束当前消费轮次，
                     // 否则底层还在心跳时 `reconnect_on_disconnect` 永远没机会执行。
-                    if !self.is_stopping() {
-                        if let Some(socket) = self.socket.read().await.as_ref() {
-                            let _ = socket.disconnect().await;
-                        }
+                    if !self.is_stopping()
+                        && let Some(socket) = self.socket.read().await.as_ref()
+                    {
+                        let _ = socket.disconnect().await;
                     }
                 }
                 PacketId::ConnectError => {
@@ -1500,11 +1498,7 @@ mod test {
         let mut socket_stream = socket.as_stream().await;
         let _: Option<Packet> = Some(socket_stream.next().await.unwrap()?);
 
-        let packet: Option<Packet> = Some(socket_stream.next().await.unwrap()?);
-
-        assert!(packet.is_some());
-
-        let packet = packet.unwrap();
+        let packet = socket_stream.next().await.unwrap()?;
 
         assert_eq!(
             packet,
@@ -1518,11 +1512,7 @@ mod test {
             )
         );
 
-        let packet: Option<Packet> = Some(socket_stream.next().await.unwrap()?);
-
-        assert!(packet.is_some());
-
-        let packet = packet.unwrap();
+        let packet = socket_stream.next().await.unwrap()?;
 
         assert_eq!(
             packet,
@@ -1535,11 +1525,7 @@ mod test {
                 None
             )
         );
-        let packet: Option<Packet> = Some(socket_stream.next().await.unwrap()?);
-
-        assert!(packet.is_some());
-
-        let packet = packet.unwrap();
+        let packet = socket_stream.next().await.unwrap()?;
         assert_eq!(
             packet,
             Packet::new(
@@ -1552,11 +1538,7 @@ mod test {
             )
         );
 
-        let packet: Option<Packet> = Some(socket_stream.next().await.unwrap()?);
-
-        assert!(packet.is_some());
-
-        let packet = packet.unwrap();
+        let packet = socket_stream.next().await.unwrap()?;
         assert_eq!(
             packet,
             Packet::new(
@@ -1569,11 +1551,7 @@ mod test {
             )
         );
 
-        let packet: Option<Packet> = Some(socket_stream.next().await.unwrap()?);
-
-        assert!(packet.is_some());
-
-        let packet = packet.unwrap();
+        let packet = socket_stream.next().await.unwrap()?;
         assert_eq!(
             packet,
             Packet::new(
@@ -1593,11 +1571,7 @@ mod test {
             )
         );
 
-        let packet: Option<Packet> = Some(socket_stream.next().await.unwrap()?);
-
-        assert!(packet.is_some());
-
-        let packet = packet.unwrap();
+        let packet = socket_stream.next().await.unwrap()?;
         assert_eq!(
             packet,
             Packet::new(
@@ -1643,10 +1617,7 @@ mod test {
                 .is_ok()
         );
 
-        let packet: Option<Packet> = Some(socket_stream.next().await.unwrap()?);
-
-        assert!(packet.is_some());
-        let packet = packet.unwrap();
+        let packet = socket_stream.next().await.unwrap()?;
         assert_eq!(
             packet,
             Packet::new(
@@ -1659,10 +1630,7 @@ mod test {
             )
         );
 
-        let packet: Option<Packet> = Some(socket_stream.next().await.unwrap()?);
-
-        assert!(packet.is_some());
-        let packet = packet.unwrap();
+        let packet = socket_stream.next().await.unwrap()?;
         assert!(matches!(
             packet,
             Packet {

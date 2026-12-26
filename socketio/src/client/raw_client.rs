@@ -562,10 +562,10 @@ impl RawClient {
             PacketId::BinaryAck => Some(socket_packet.binary_payload()?),
             _ => socket_packet.data.clone().map(Payload::from),
         };
-        if let Some(payload) = payload {
-            if !self.stop_requested() {
-                ack.callback.deref_mut()(payload, self.clone());
-            }
+        if let Some(payload) = payload
+            && !self.stop_requested()
+        {
+            ack.callback.deref_mut()(payload, self.clone());
         }
         Ok(())
     }

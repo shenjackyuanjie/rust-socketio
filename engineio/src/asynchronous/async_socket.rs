@@ -51,6 +51,7 @@ pub struct Socket {
 }
 
 impl Socket {
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         transport: AsyncTransportType,
         handshake: HandshakePacket,

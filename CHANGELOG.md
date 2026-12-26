@@ -11,7 +11,7 @@ The format is based on [Keep a Changelog], and this project adheres to
 
 ## Overview
 
-* [unreleased](#unreleased)
+* [0.9.2](#092) - _2026.12.26_
 * [`0.9.1`](#091) - _2026.12.19_
 * [`0.9.0`](#090) - _2026.12.18_
 * [`0.8.1`](#081) - _2026.12.14_
@@ -39,10 +39,13 @@ The format is based on [Keep a Changelog], and this project adheres to
 * [`0.1.1`](#011) – _2021.01.10_
 * [`0.1.0`](#010) – _2021.01.05_
 
-## Unreleased
+## <a name="092">[0.9.2] - _WebSocket receive limits and dependency refresh_ </a>
+
+_2026.12.26_
 
 ### Added
 
+- 更新运行时依赖，并让异步 WebSocket 接收上限在同步/异步构建器中保持一致；构造器的复杂参数仅作为内部实现细节保留。
 - 异步 Engine.IO 和 Socket.IO 的 `ClientBuilder::max_websocket_receive_bytes` 可显式限制 WebSocket 单帧和完整消息的接收字节数，适用于 `ws://` 和 `wss://`。未设置时保留当前默认行为，不影响同步客户端或 polling。
 
 ## <a name="091">[0.9.1] - _Binary attachment uploads and transport reliability_ </a>

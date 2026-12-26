@@ -1,3 +1,5 @@
+#![allow(clippy::module_inception)]
+
 mod ack;
 pub(crate) mod builder;
 #[cfg(feature = "async-callbacks")]

@@ -66,10 +66,10 @@ pub(crate) fn reconstruct(mut args: Vec<Value>, attachments: &[Bytes]) -> Result
     // Each placeholder consumes one slot. Reusing an index would duplicate the
     // base64 output without counting towards the attachment limit.
     let mut slots: Vec<_> = attachments.iter().map(Some).collect();
-    if let ([arg], [_]) = (args.as_slice(), attachments) {
-        if let Some(bytes) = resolve_placeholder(arg, &mut slots)? {
-            return Ok(Payload::Binary(bytes.clone()));
-        }
+    if let ([arg], [_]) = (args.as_slice(), attachments)
+        && let Some(bytes) = resolve_placeholder(arg, &mut slots)?
+    {
+        return Ok(Payload::Binary(bytes.clone()));
     }
     for arg in &mut args {
         restore_value(arg, &mut slots)?;

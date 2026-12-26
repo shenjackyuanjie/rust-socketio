@@ -1,3 +1,5 @@
+#![allow(clippy::module_inception)]
+
 mod builder;
 mod raw_client;
 
